@@ -3,7 +3,7 @@
 // ===================================================================
 
 const CONFIG = {
-  version: '15',                     // при выкладке меняй здесь, в version.txt и в ?v= в index.html
+  version: '16',                     // при выкладке меняй здесь, в version.txt и в ?v= в index.html
   // --- выпечка ---
   bakeTime: 25,                      // сек от прилипания до готовности (20–30)
   stageStarts: [0, 0.25, 0.5, 1.0],  // доли bakeTime: старт стадий 1, 2, 3 и 4 (готово)
@@ -37,8 +37,8 @@ const CONFIG = {
     bread_stage4: 'bread_stage4.png',
     bread_burnt: 'bread_burnt.png'
   },
-  volume: 0.6,
-  musicVolume: 0.6,                  // громкость звука огня в тамдыре (0 — выключить)
+  volume: 0.5,                       // общая громкость звуков
+  musicVolume: 0.35,                 // громкость звука огня в тамдыре (0 — выключить)
 
   // --- хранилище (localStorage, с try/catch) ---
   recordKey: 'tamdyr.record',

@@ -166,7 +166,7 @@ const Sfx = (() => {
     noiseHit(t, { type: 'lowpass', f: 1300, q: 0.7, gain: 0.5, dur: 0.09 });
     noiseHit(t + 0.004, { type: 'bandpass', f: 520, q: 0.9, gain: 0.3, dur: 0.12 });
     tone(t, { f: 140, f2: 70, gain: 0.3, dur: 0.15, attack: 0.003 });
-    sizzle(t + 0.04, 1.1, 0.07);
+    sizzle(t + 0.04, 1.1, 0.045);
   }
 
   // Чурек готов: светлый мягкий «тинь».
@@ -219,12 +219,12 @@ const Sfx = (() => {
   let fire = null, firePlaying = false, crackleTimer = null, nextPop = 0, bakingN = -1;
 
   function pop(t) {
-    const big = Math.random() < 0.07;
+    const big = Math.random() < 0.04;
     if (big) {                         // треснуло полено саксаула
-      noiseHit(t, { type: 'bandpass', f: 700 + Math.random() * 900, q: 1.3, gain: 0.2, dur: 0.035, dest: fire.out });
-      noiseHit(t + 0.015 + Math.random() * 0.02, { type: 'bandpass', f: 2500 + Math.random() * 2500, q: 1.5, gain: 0.08, dur: 0.012, dest: fire.out });
+      noiseHit(t, { type: 'bandpass', f: 700 + Math.random() * 900, q: 1.3, gain: 0.09, dur: 0.035, dest: fire.out });
+      noiseHit(t + 0.015 + Math.random() * 0.02, { type: 'bandpass', f: 2500 + Math.random() * 2500, q: 1.5, gain: 0.035, dur: 0.012, dest: fire.out });
     } else {                           // мелкие искорки
-      noiseHit(t, { type: 'bandpass', f: 1800 + Math.random() * 4500, q: 1.2, gain: 0.025 + Math.random() * 0.06, dur: 0.006 + Math.random() * 0.012, dest: fire.out });
+      noiseHit(t, { type: 'bandpass', f: 1800 + Math.random() * 4500, q: 1.2, gain: 0.012 + Math.random() * 0.03, dur: 0.006 + Math.random() * 0.012, dest: fire.out });
     }
   }
 
@@ -232,7 +232,7 @@ const Sfx = (() => {
     const now = ctx.currentTime;
     while (nextPop < now + 0.3) {
       pop(nextPop);
-      nextPop += 0.035 + Math.random() * Math.random() * 0.55;   // неровно, пачками — как настоящий костёр
+      nextPop += 0.09 + Math.random() * Math.random() * 0.9;     // реже и неровно, как тлеющий костёр
     }
   }
 
@@ -240,27 +240,26 @@ const Sfx = (() => {
     const t = ctx.currentTime;
     const out = ctx.createGain();
     out.gain.setValueAtTime(0.0001, t);
-    out.gain.linearRampToValueAtTime(CONFIG.musicVolume, t + 2);
+    out.gain.linearRampToValueAtTime(CONFIG.musicVolume, t + 4);   // огонь разгорается медленно
     out.connect(master);
     const nodes = [];
     const loop = (buf, off) => { const s = ctx.createBufferSource(); s.buffer = buf; s.loop = true; s.start(t, off); nodes.push(s); return s; };
     const lfo = (hz, depth, target) => { const o = ctx.createOscillator(); o.frequency.value = hz; const g = ctx.createGain(); g.gain.value = depth; o.connect(g); g.connect(target); o.start(t); nodes.push(o); };
 
-    // гул пламени: низкий бурый шум, медленно «дышит»
+    // гул пламени: ровный, мягкий, без давящего низа
     const roar = loop(brownLong, Math.random() * 5);
-    const rl = ctx.createBiquadFilter(); rl.type = 'lowpass'; rl.frequency.value = 380;
-    const rg = ctx.createGain(); rg.gain.value = 0.5;
-    roar.connect(rl); rl.connect(rg); rg.connect(out);
-    lfo(0.21, 0.16, rg.gain);
-    lfo(0.57, 0.07, rg.gain);
+    const rh = ctx.createBiquadFilter(); rh.type = 'highpass'; rh.frequency.value = 160;
+    const rl = ctx.createBiquadFilter(); rl.type = 'lowpass'; rl.frequency.value = 700;
+    const rg = ctx.createGain(); rg.gain.value = 0.3;
+    roar.connect(rh); rh.connect(rl); rl.connect(rg); rg.connect(out);
+    lfo(0.03, 0.02, rg.gain);          // едва заметное, очень медленное движение
 
     // языки пламени: мягкий «шорох», полоса медленно гуляет
     const fl = loop(whiteLong, Math.random() * 5);
     const bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 650; bp.Q.value = 0.6;
-    const fg = ctx.createGain(); fg.gain.value = 0.045;
+    const fg = ctx.createGain(); fg.gain.value = 0.028;
     fl.connect(bp); bp.connect(fg); fg.connect(out);
-    lfo(0.13, 220, bp.frequency);
-    lfo(0.37, 0.015, fg.gain);
+    lfo(0.04, 120, bp.frequency);       // окраска меняется плавно, без волн громкости
 
     // шипение лепёшек на стенках (громкость зависит от числа лепёшек)
     const sz = loop(whiteLong, Math.random() * 5);
@@ -268,7 +267,6 @@ const Sfx = (() => {
     const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 8000;
     const szg = ctx.createGain(); szg.gain.value = 0.0001;
     sz.connect(hp); hp.connect(lp); lp.connect(szg); szg.connect(out);
-    lfo(0.9, 0.004, szg.gain);
 
     fire = { out, nodes, szg };
     bakingN = -1;
@@ -306,7 +304,7 @@ const Sfx = (() => {
   function baking(n) {
     if (!fire || n === bakingN) return;
     bakingN = n;
-    fire.szg.gain.setTargetAtTime(Math.max(0.0001, Math.min(n, 6) * 0.018), ctx.currentTime, 0.6);
+    fire.szg.gain.setTargetAtTime(Math.max(0.0001, Math.min(n, 6) * 0.009), ctx.currentTime, 0.6);
   }
 
   function toggle() {
