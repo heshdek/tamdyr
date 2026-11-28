@@ -2,7 +2,7 @@
 // Рисует всё кодом; если в assets/ есть PNG и CONFIG.loadPngs = true, берёт картинки оттуда.
 const Render = (() => {
   const TAU = Math.PI * 2;
-  const HINT = 'Тап по тесту — шлёпнуть. Готовый чурек: тап — перевернуть, ещё тап — снять.';
+  const HINT = 'Тап по тесту — шлёпнуть на стенку. Жёлтая рамка — чурек готов, тапни, чтобы снять.';
   const sprites = {};
   let cv = null;
   let g = null;
@@ -231,6 +231,123 @@ const Render = (() => {
     g.fillRect(0, 0, W, H);
   }
 
+  // ---------- 3D-вид (фон с тамдыром из tools/gen_assets.js) ----------
+  // Активен, когда загружен фон и есть js/tamdyr_view.js.
+  function view() {
+    const tv = window.TAMDYR_VIEW;
+    if (!tv) return null;
+    const key = L.portrait ? 'portrait' : 'landscape';
+    return sprites['background_' + key] ? tv[key] : null;
+  }
+
+  function mouthPath(v) {
+    g.beginPath();
+    v.mouth.forEach((p, i) => (i ? g.lineTo(p[0], p[1]) : g.moveTo(p[0], p[1])));
+    g.closePath();
+  }
+
+  // Живой огонь на дне тамдыра: отсвет, языки пламени, искры.
+  function drawFire(G, v) {
+    const t = G.clock, f = v.fire;
+    const flick = 0.85 + 0.15 * Math.sin(t * 9) + 0.06 * Math.sin(t * 23);
+    g.save();
+    mouthPath(v);
+    g.clip();
+    g.globalCompositeOperation = 'lighter';
+    const R = f.rx * 3.2;
+    const gr = g.createRadialGradient(f.x, f.y, 4, f.x, f.y, R);
+    gr.addColorStop(0, 'rgba(255,150,60,' + (0.5 * flick) + ')');
+    gr.addColorStop(0.4, 'rgba(255,100,30,' + (0.18 * flick) + ')');
+    gr.addColorStop(1, 'rgba(255,80,20,0)');
+    g.fillStyle = gr;
+    g.fillRect(f.x - R, f.y - R, R * 2, R * 2);
+    // языки пламени: два слоя — широкие оранжевые и узкие жёлтые сердцевины
+    for (let layer = 0; layer < 2; layer++) {
+      const n = layer ? 6 : 9;
+      for (let i = 0; i < n; i++) {
+        const u = (i / (n - 1) - 0.5) * (layer ? 1.0 : 1.5);
+        const ph = i * 1.9 + layer * 4.1;
+        const bx = f.x + u * f.rx * 0.85 + Math.sin(t * 1.7 + ph) * 2;
+        const by = f.y + f.ry * 0.3 * (1 - u * u);
+        const h = f.ry * (layer ? 0.75 : 1.05) * (1 + 0.35 * Math.sin(t * 5.3 + ph) + 0.2 * Math.sin(t * 12.7 + ph * 2)) * (1 - 0.3 * Math.abs(u));
+        const w = f.rx * (layer ? 0.13 : 0.24) * (1 - 0.25 * Math.abs(u));
+        const sway = Math.sin(t * 3.1 + ph) * w * 1.1;
+        const curl = Math.sin(t * 4.3 + ph * 1.3) * w * 0.7;
+        const lg = g.createLinearGradient(bx, by, bx, by - h);
+        if (layer) {
+          lg.addColorStop(0, 'rgba(255,250,210,0.75)');
+          lg.addColorStop(0.5, 'rgba(255,215,90,0.45)');
+          lg.addColorStop(1, 'rgba(255,170,40,0)');
+        } else {
+          lg.addColorStop(0, 'rgba(255,190,80,0.6)');
+          lg.addColorStop(0.45, 'rgba(255,110,25,0.42)');
+          lg.addColorStop(1, 'rgba(220,50,0,0)');
+        }
+        g.fillStyle = lg;
+        g.beginPath();
+        g.moveTo(bx - w, by);
+        g.bezierCurveTo(bx - w * 1.15, by - h * 0.35, bx - w * 0.3 + curl, by - h * 0.7, bx + sway, by - h);
+        g.bezierCurveTo(bx + w * 0.3 + curl, by - h * 0.65, bx + w * 1.15, by - h * 0.3, bx + w, by);
+        g.closePath();
+        g.fill();
+      }
+    }
+    for (let i = 0; i < 16; i++) {
+      const ph = (t * 0.5 + i * 0.173) % 1;
+      const sx = f.x + Math.sin(i * 12.9) * f.rx * 0.8 + Math.sin(t * 2 + i) * 3;
+      const sy = f.y - ph * f.ry * 3.2;
+      g.fillStyle = 'rgba(255,' + (180 + (i % 3) * 20) + ',80,' + ((1 - ph) * 0.9) + ')';
+      g.beginPath();
+      g.arc(sx, sy, 1.4, 0, TAU);
+      g.fill();
+    }
+    g.restore();
+  }
+
+  // Центр слота i в дизайн-координатах.
+  function slotCenter(i) {
+    const v = view();
+    if (v) return [v.slots[i].x, v.slots[i].y];
+    return L.slots[i];
+  }
+
+  // Какой чурек под точкой (x,y). В 3D-виде учитываем наклон лепёшки на стенке.
+  function slotAt(breads, x, y) {
+    const v = view();
+    let best = -1, bestD = Infinity;
+    for (let i = 0; i < breads.length; i++) {
+      if (!breads[i]) continue;
+      let d;
+      if (v) {
+        const s = v.slots[i];
+        const dx = x - s.x, dy = y - s.y, det = s.a * s.d - s.c * s.b;
+        const uu = (s.d * dx - s.c * dy) / det, vv = (-s.b * dx + s.a * dy) / det;
+        d = Math.hypot(uu, vv);
+        if (d > 1.35) continue;
+      } else {
+        const p = L.slots[i];
+        d = Math.hypot(x - p[0], y - p[1]) / (L.breadR + 8);
+        if (d > 1) continue;
+      }
+      if (d < bestD) { bestD = d; best = i; }
+    }
+    return best;
+  }
+
+  // Рамка вокруг чурека: прогресс выпечки или «готов» (пульсирует).
+  function breadRing(G, b, r, lw) {
+    g.lineWidth = lw;
+    if (b.burnt) return;
+    if (b.stage === 4) {
+      g.strokeStyle = 'rgba(255,220,90,' + (0.55 + 0.35 * Math.sin(G.clock * 6)) + ')';
+      g.beginPath(); g.arc(0, 0, r, 0, TAU); g.stroke();
+    } else {
+      const f = Math.min(1, b.t / CONFIG.bakeTime);
+      g.strokeStyle = 'rgba(255,240,200,0.55)';
+      g.beginPath(); g.arc(0, 0, r, -Math.PI / 2, -Math.PI / 2 + TAU * f); g.stroke();
+    }
+  }
+
   // Угли в горловине: жар и мерцание рисуются кодом, чтобы они «жили».
   function drawCoals(G, cx, cy, irx, iry) {
     const t = G.clock;
@@ -279,6 +396,8 @@ const Render = (() => {
   }
 
   function drawTamdyr(G) {
+    const v = view();
+    if (v) { drawFire(G, v); return; }   // сам тамдыр уже на 3D-фоне
     const T = L.tam, cx = T.cx, my = T.mouthY, by = T.bottomY, rx = T.rx, ry = T.ry;
     const t = G.clock;
 
@@ -436,28 +555,37 @@ const Render = (() => {
   }
 
   function drawBreads(G) {
+    const v = view();
     for (let i = 0; i < G.breads.length; i++) {
       const b = G.breads[i];
       if (!b) continue;
-      const p = L.slots[i];
       // появление: шлепок — чуть сплющен и крупнее, потом становится нормальным
       const k = b.age < 0.18 ? 1.25 - 0.25 * (b.age / 0.18) : 1;
       g.save();
-      g.translate(p[0], p[1]);
-      g.scale(k, 2 - k);
-      drawBread(L.breadR, b.stage, b.flipped, b.burnt, b.seed);
-      g.restore();
-
-      // подсветка: чурек готов, его можно перевернуть или снять
-      if (b.stage === 4 && !b.burnt) {
-        g.strokeStyle = 'rgba(255,220,120,' + (0.4 + 0.3 * Math.sin(G.clock * 6)) + ')';
-        g.lineWidth = 3;
-        g.beginPath();
-        g.arc(p[0], p[1], L.breadR + 5, 0, TAU);
-        g.stroke();
+      if (v) {
+        // лепёшка на наклонной стенке: аффинное преобразование круга в эллипс
+        const s = v.slots[i];
+        mouthPath(v);
+        g.clip();
+        g.transform(s.a, s.b, s.c, s.d, s.x, s.y);
+        g.scale(k, 2 - k);
+        drawBread(1, b.stage, b.flipped, b.burnt, b.seed);
+        const dark = clamp01((1 - s.light) * 0.5, 0, 0.4);   // внутри тамдыра темнее
+        g.fillStyle = 'rgba(40,16,4,' + dark + ')';
+        g.beginPath(); g.arc(0, 0, 1, 0, TAU); g.fill();
+        breadRing(G, b, 1.12, 0.07);
+      } else {
+        const p = L.slots[i];
+        g.translate(p[0], p[1]);
+        g.scale(k, 2 - k);
+        drawBread(L.breadR, b.stage, b.flipped, b.burnt, b.seed);
+        breadRing(G, b, L.breadR + 5, 3);
       }
+      g.restore();
     }
   }
+
+  function clamp01(x, a, b) { return x < a ? a : x > b ? b : x; }
 
   // ---------- тесто, HUD, заказы ----------
 
@@ -605,9 +733,10 @@ const Render = (() => {
     g.font = '11px system-ui, sans-serif';
     g.textAlign = 'left';
     g.textBaseline = 'alphabetic';
-    g.shadowColor = 'rgba(0,0,0,0.6)';
+    const v = view();
+    g.shadowColor = v ? 'rgba(255,245,225,0.9)' : 'rgba(0,0,0,0.6)';
     g.shadowBlur = 3;
-    g.fillStyle = '#fff1d6';
+    g.fillStyle = v ? '#3a2412' : '#fff1d6';
     wrap(HINT, h.w).forEach((ln, i) => g.fillText(ln, h.x, h.y + i * h.lh));
     g.shadowBlur = 0;
   }
@@ -618,7 +747,11 @@ const Render = (() => {
     for (const p of G.popups) {
       const k = p.age / p.life;
       g.globalAlpha = 1 - k;
-      g.font = 'bold 18px system-ui, sans-serif';
+      g.font = 'bold 17px system-ui, sans-serif';
+      g.lineWidth = 4;
+      g.lineJoin = 'round';
+      g.strokeStyle = 'rgba(40,18,6,0.85)';
+      g.strokeText(p.text, p.x, p.y - k * 30);
       g.fillStyle = p.color;
       g.fillText(p.text, p.x, p.y - k * 30);
     }
@@ -761,5 +894,5 @@ const Render = (() => {
     drawButtons(G);
   }
 
-  return { setup, whenReady, draw, layout, buttons, toDesign, toClient };
+  return { setup, whenReady, draw, layout, buttons, toDesign, toClient, slotAt, slotCenter };
 })();

@@ -27,7 +27,6 @@ const CONFIG = {
   assetPath: 'assets/',
   assets: {
     logo: 'logo.png',
-    tamdyr: 'tamdyr.png',
     dough: 'dough.png',
     background_portrait: 'background_portrait.png',
     background_landscape: 'background_landscape.png',
@@ -161,26 +160,29 @@ const Game = (() => {
   }
 
   function tapBread(i) {
-    const L = Render.layout();
     const b = G.breads[i];
-    const [x, y] = L.slots[i];
+    const [x, y] = Render.slotCenter(i);
     if (b.burnt) {               // сгоревший убираем без очков
       G.breads[i] = null;
       Sfx.flip();
       return;
     }
-    if (b.stage < 4) {           // сырой — ошибка
-      G.breads[i] = null;
-      strike('Çig! Сырой', x, y);
+    if (b.stage < 4) {
+      // ещё печётся: без штрафа, только подсказка.
+      // Второй тап за 1.5 сек — снять сырым: в заказ не идёт, серия сбрасывается.
+      if (b.rawTap && G.time - b.rawTap < 1.5) {
+        G.breads[i] = null;
+        G.streak = 0;
+        popup(x, y - 30, 'Çig · сырой', '#ffd0a0');
+        Sfx.flip();
+        return;
+      }
+      b.rawTap = G.time;
+      const left = Math.max(1, Math.ceil(CONFIG.bakeTime - b.t));
+      popup(x, y - 30, 'Entek bişmedi · ещё ' + left + ' с', '#fff1c8');
       return;
     }
-    if (!b.flipped) {            // готовый: первый тап переворачивает
-      b.flipped = true;
-      popup(x, y - 40, 'Öwrüldi', '#ffe9b0');
-      Sfx.flip();
-      return;
-    }
-    G.breads[i] = null;          // второй тап — снимаем
+    G.breads[i] = null;          // готовый — снимаем одним тапом
     good(x, y);
   }
 
@@ -191,17 +193,7 @@ const Game = (() => {
       slap();
       return;
     }
-    let best = -1;
-    let bestD = Infinity;
-    for (let i = 0; i < SLOTS; i++) {
-      if (!G.breads[i]) continue;
-      const [sx, sy] = L.slots[i];
-      const dd = Math.hypot(x - sx, y - sy);
-      if (dd <= L.breadR + 8 && dd < bestD) {
-        bestD = dd;
-        best = i;
-      }
-    }
+    const best = Render.slotAt(G.breads, x, y);
     if (best >= 0) tapBread(best);
   }
 
@@ -272,7 +264,7 @@ const Game = (() => {
       if (!b.burnt && b.t >= T + CONFIG.burnAfter) {
         b.burnt = true;
         b.stage = 4;
-        const [x, y] = L.slots[i];
+        const [x, y] = Render.slotCenter(i);
         strike('Köýdi! Сгорел', x, y - 40);
       }
     }
@@ -325,7 +317,7 @@ const Game = (() => {
     });
 
     // Для проверок в консоли: читать состояние и менять CONFIG.
-    window.Tamdyr = { CONFIG, state: G, start: startGame, tap: onPointer, layout: Render.layout, toClient: Render.toClient };
+    window.Tamdyr = { CONFIG, state: G, start: startGame, tap: onPointer, layout: Render.layout, toClient: Render.toClient, slotCenter: Render.slotCenter };
 
     let last = performance.now();
     function frame(now) {

@@ -549,8 +549,298 @@
     return cv;
   }
 
+
+  // ================== 3D-СЦЕНА: тамдыр сверху (трассировка лучей по SDF) ==================
+  const H3 = (x, y, z, s) => {
+    let h = Math.imul(x | 0, 374761393) + Math.imul(y | 0, 668265263) + Math.imul(z | 0, 1103515245) + Math.imul(s | 0, 1442695041);
+    h = Math.imul(h ^ (h >>> 13), 1274126177);
+    h ^= h >>> 16;
+    return (h >>> 0) / 4294967296;
+  };
+  function vn3(x, y, z, s) {
+    const xi = Math.floor(x), yi = Math.floor(y), zi = Math.floor(z);
+    let xf = x - xi, yf = y - yi, zf = z - zi;
+    xf = xf * xf * (3 - 2 * xf); yf = yf * yf * (3 - 2 * yf); zf = zf * zf * (3 - 2 * zf);
+    const l = (a, b, t) => a + (b - a) * t;
+    const c000 = H3(xi, yi, zi, s), c100 = H3(xi + 1, yi, zi, s), c010 = H3(xi, yi + 1, zi, s), c110 = H3(xi + 1, yi + 1, zi, s);
+    const c001 = H3(xi, yi, zi + 1, s), c101 = H3(xi + 1, yi, zi + 1, s), c011 = H3(xi, yi + 1, zi + 1, s), c111 = H3(xi + 1, yi + 1, zi + 1, s);
+    return l(l(l(c000, c100, xf), l(c010, c110, xf), yf), l(l(c001, c101, xf), l(c011, c111, xf), yf), zf);
+  }
+  function fbm3(x, y, z, s, o) {
+    let f = 0, a = 0.5, n = 0;
+    for (let i = 0; i < o; i++) { f += a * vn3(x, y, z, s + i * 13); n += a; x *= 2.03; y *= 2.03; z *= 2.03; a *= 0.5; }
+    return f / n;
+  }
+  // край ячейки Вороного: маленькое значение = трещина
+  function worleyEdge(u, v, s) {
+    const xi = Math.floor(u), yi = Math.floor(v);
+    let f1 = 9, f2 = 9;
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+      const cx = xi + dx, cy = yi + dy;
+      const px = cx + H32(cx, cy, s), py = cy + H32(cx, cy, s + 7);
+      const d = Math.hypot(px - u, py - v);
+      if (d < f1) { f2 = f1; f1 = d; } else if (d < f2) f2 = d;
+    }
+    return f2 - f1;
+  }
+  function smin(a, b, k) { const h = clamp(0.5 + 0.5 * (b - a) / k); return mix(b, a, h) - k * h * (1 - h); }
+  function smax(a, b, k) { return -smin(-a, -b, k); }
+
+  // Геометрия (y вверх, горловина на y=0, внутренний радиус 1)
+  const T3 = {
+    MOUTH: 1.0, LIP: 1.32, FLOOR: -1.6, BASE: -2.0, SLOPE_IN: 0.21,
+    rIn: y => 1.0 - 0.21 * (-Math.min(0, y)),
+    rOut: y => 1.32 + 0.72 * Math.sin(clamp(-y / 2.0) * Math.PI * 0.62),
+    slopeOut: y => 0.72 * Math.PI * 0.62 / 2.0 * Math.cos(clamp(-y / 2.0) * Math.PI * 0.62)
+  };
+  // Позиции лепёшек на внутренней стенке: [y, азимут°]
+  const SLOTS3 = [[-0.37, 38], [-0.37, 90], [-0.37, 142], [-1.03, 20], [-1.03, 90], [-1.03, 160]];
+  const BREAD_R3 = 0.305;
+  const FIRE3 = [0, -1.48, 0];
+
+  function sdf3(x, y, z) {
+    const q = Math.hypot(x, z);
+    const yo = Math.min(0, Math.max(T3.BASE, y));
+    const so = T3.slopeOut(yo);
+    const dOut = (q - T3.rOut(yo)) / Math.sqrt(1 + so * so);
+    let solid = smax(dOut, y, 0.07);
+    const dWall = (q - T3.rIn(y)) / Math.sqrt(1 + T3.SLOPE_IN * T3.SLOPE_IN);
+    const dCav = smax(dWall, T3.FLOOR - y, 0.05);
+    solid = smax(solid, -dCav, 0.06);
+    return Math.min(solid, y - T3.BASE);
+  }
+
+  function makeCam(W, H, o) {
+    const e = o.elev * Math.PI / 180;
+    const T = o.target;
+    const C = [T[0], T[1] + o.dist * Math.sin(e), T[2] - o.dist * Math.cos(e)];
+    let f = [T[0] - C[0], T[1] - C[1], T[2] - C[2]];
+    const fl = Math.hypot(f[0], f[1], f[2]); f = f.map(v => v / fl);
+    let r = [f[2], 0, -f[0]];
+    const rl = Math.hypot(r[0], r[1], r[2]); r = r.map(v => v / rl);
+    const u = [f[1] * r[2] - f[2] * r[1], f[2] * r[0] - f[0] * r[2], f[0] * r[1] - f[1] * r[0]];
+    const tanf = Math.tan(o.fovy * Math.PI / 360);
+    const cam = { W, H, C, f, r, u, tanf, shift: 0 };
+    cam.project = P => {
+      const v = [P[0] - C[0], P[1] - C[1], P[2] - C[2]];
+      const zf = v[0] * f[0] + v[1] * f[1] + v[2] * f[2];
+      const sx = (v[0] * r[0] + v[1] * r[1] + v[2] * r[2]) / zf;
+      const sy = (v[0] * u[0] + v[1] * u[1] + v[2] * u[2]) / zf - cam.shift;
+      return [W / 2 + sx * (H / 2) / tanf, H / 2 - sy * (H / 2) / tanf];
+    };
+    cam.ray = (px, py) => {
+      const sx = (px - W / 2) / (H / 2) * tanf;
+      const sy = (H / 2 - py) / (H / 2) * tanf + cam.shift;
+      const d = [f[0] + r[0] * sx + u[0] * sy, f[1] + r[1] * sx + u[1] * sy, f[2] + r[2] * sx + u[2] * sy];
+      const l = Math.hypot(d[0], d[1], d[2]);
+      return [d[0] / l, d[1] / l, d[2] / l];
+    };
+    // сдвиг объектива: центр горловины в нужный пиксель по вертикали
+    const p0 = cam.project([0, 0, 0]);
+    cam.shift = (o.mouthPy - p0[1]) / ((H / 2) / tanf);
+    return cam;
+  }
+
+  function march3(o, d, tmax) {
+    let t = 0.05;
+    for (let i = 0; i < 480; i++) {
+      const x = o[0] + d[0] * t, y = o[1] + d[1] * t, z = o[2] + d[2] * t;
+      const h = sdf3(x, y, z);
+      if (h < 0.0003 * t + 0.0002) return t;
+      t += h * 0.7;
+      if (t > tmax) return -1;
+    }
+    return t;
+  }
+  function normal3(x, y, z) {
+    const e = 0.0015;
+    const a = sdf3(x + e, y - e, z - e), b = sdf3(x - e, y - e, z + e), c = sdf3(x - e, y + e, z - e), d = sdf3(x + e, y + e, z + e);
+    let nx = a - b - c + d, ny = -a - b + c + d, nz = -a + b - c + d;
+    const l = Math.hypot(nx, ny, nz) || 1;
+    return [nx / l, ny / l, nz / l];
+  }
+  function softShadow(p, L) {
+    let res = 1, t = 0.03;
+    for (let i = 0; i < 110; i++) {
+      const h = sdf3(p[0] + L[0] * t, p[1] + L[1] * t, p[2] + L[2] * t);
+      res = Math.min(res, 9 * h / t);
+      t += clamp(h, 0.008, 0.1);
+      if (res < 0.002 || t > 6) break;
+    }
+    return clamp(res);
+  }
+  function ao3(p, n) {
+    let occ = 0, sca = 1;
+    for (let i = 1; i <= 5; i++) {
+      const h = 0.03 + 0.09 * i;
+      const d = sdf3(p[0] + n[0] * h, p[1] + n[1] * h, p[2] + n[2] * h);
+      occ += (h - d) * sca;
+      sca *= 0.72;
+    }
+    return clamp(1 - 1.8 * occ);
+  }
+  const lin = c => Math.pow(c / 255, 2.2);
+  const linc = c => [lin(c[0]), lin(c[1]), lin(c[2])];
+
+  // Материал и освещение точки. Возвращает линейный RGB.
+  let SUN = [-0.45, 0.8, -0.4];
+  { const l = Math.hypot(SUN[0], SUN[1], SUN[2]); SUN = SUN.map(v => v / l); }
+  function shade3(p, n, withShadow) {
+    const [x, y, z] = p, q = Math.hypot(x, z);
+    let alb, emis = [0, 0, 0], interior = false;
+    if (y < T3.BASE + 0.012 || (q > 1.97 && y < T3.BASE + 0.05)) { // земля двора
+      const big = fbm(x * 0.6 + 9, z * 0.6, 91, 4), mid = fbm(x * 3, z * 3, 92, 3), fine = fbm(x * 25, z * 25, 93, 2);
+      alb = mixc([200, 172, 132], [226, 204, 166], big);
+      alb = alb.map(c => c * (0.88 + 0.16 * mid + 0.1 * (fine - 0.5)));
+      const speck = vn(x * 55, z * 55, 94);
+      if (speck > 0.9) alb = mixc(alb, [140, 118, 92], (speck - 0.9) * 8);
+    } else if (y <= T3.FLOOR + 0.015 && q < T3.rIn(T3.FLOOR) + 0.03) {  // под: кирпич и угли
+      interior = true;
+      const bw = 0.2, bh = 0.1, row = Math.floor(z / bh), u = x + (row & 1) * bw / 2;
+      const fu = ((u % bw) + bw) % bw, fv = ((z % bh) + bh) % bh;
+      const mortar = Math.min(fu, bw - fu, fv * 2, (bh - fv) * 2) < 0.012;
+      alb = mortar ? [44, 30, 24] : mixc([120, 62, 38], [92, 48, 30], H32(Math.floor(u / bw), row, 95));
+      const ash = fbm(x * 5, z * 5, 96, 3);
+      alb = mixc(alb, [70, 64, 60], sstep(0.45, 0.7, ash) * 0.6);
+      const coal = sstep(0.5, 0.62, fbm(x * 9 + 1, z * 9, 98, 3)) * (1 - sstep(0.25, 0.6, q));
+      alb = mixc(alb, [34, 26, 22], coal * 0.9);
+      const ember = sstep(0.6, 0.72, fbm(x * 14 + 3, z * 14, 97, 3)) * coal;
+      emis = [1.0 * ember * 1.8, 0.3 * ember * 1.8, 0.05 * ember * 1.8];
+    } else if (q < T3.rIn(y) + 0.035 && y < -0.04) {               // внутренняя стенка: копоть
+      interior = true;
+      const dep = sstep(-0.1, -1.5, y);
+      alb = mixc([118, 76, 50], [52, 33, 24], dep);
+      const nn = fbm3(x * 4, y * 4, z * 4, 101, 4);
+      alb = alb.map(c => c * (0.78 + 0.44 * nn));
+      const ang = Math.atan2(z, x);
+      const cr = worleyEdge(ang * 1.4 + 0.4 * (vn(ang * 6, y * 6, 102) - 0.5), y * 1.5, 103);
+      const crm = sstep(0.5, 0.65, fbm3(x * 1.5, y * 1.5, z * 1.5, 104, 2));
+      alb = alb.map(c => c * (1 - 0.18 * crm * (1 - sstep(0.0, 0.025, cr))));
+      alb = mixc(alb, [40, 26, 20], sstep(0.55, 0.75, fbm3(x * 2, y * 6, z * 2, 105, 3)) * 0.35);
+    } else {                                                      // светлая глина: обод и купол
+      const nn = fbm3(x * 2.5, y * 2.5, z * 2.5, 111, 4), fine = vn3(x * 30, y * 30, z * 30, 112);
+      alb = mixc([200, 166, 122], [226, 196, 152], nn);
+      alb = alb.map(c => c * (0.93 + 0.12 * fine));
+      let u, v;
+      if (n[1] > 0.6) { u = x * 2.2; v = z * 2.2; }
+      else { const ang = Math.atan2(z, x); u = ang * T3.rOut(Math.min(0, y)) * 2.2; v = y * 2.2; }
+      const wob = 0.25 * (fbm(u * 1.5, v * 1.5, 113, 3) - 0.5);
+      const e1 = worleyEdge(u + wob, v - wob, 114);
+      const e2 = worleyEdge(u * 2.6 + wob * 2, v * 2.6, 115);
+      const m2 = sstep(0.45, 0.6, fbm(u * 0.7, v * 0.7, 116, 3));
+      const crack = Math.max(1 - sstep(0.0, 0.045, e1), (1 - sstep(0.0, 0.04, e2)) * m2 * 0.8);
+      alb = mixc(alb, [126, 104, 84], crack * 0.85);
+      // копоть на внутренней кромке
+      if (y > -0.2) alb = mixc(alb, [70, 52, 40], (1 - sstep(1.0, 1.16, q)) * 0.7);
+      // земля прилипла к низу купола
+      alb = mixc(alb, [180, 150, 112], sstep(-1.5, -1.95, y) * 0.5);
+    }
+    const A = linc(alb);
+    const ndl = Math.max(0, n[0] * SUN[0] + n[1] * SUN[1] + n[2] * SUN[2]);
+    const sh = withShadow && ndl > 0 ? softShadow(p, SUN) : (ndl > 0 ? 1 : 0);
+    const ao = ao3(p, n);
+    const cav = interior ? 0.18 + 0.82 * sstep(T3.FLOOR, 0.05, y) : 1;
+    const sky = 0.5 + 0.5 * n[1];
+    const sunC = [1.12, 1.0, 0.82], skyC = [0.4, 0.44, 0.52], gndC = [0.34, 0.27, 0.18];
+    let fire = [0, 0, 0];
+    if (interior || q < 1.15) {
+      const v = [FIRE3[0] - x, FIRE3[1] - y, FIRE3[2] - z];
+      const dl = Math.hypot(v[0], v[1], v[2]) || 1;
+      const nd = Math.max(0, (n[0] * v[0] + n[1] * v[1] + n[2] * v[2]) / dl);
+      const att = 2.4 / (1 + 3.2 * dl * dl);
+      fire = [1.0 * att * nd, 0.42 * att * nd, 0.14 * att * nd];
+    }
+    const out = [0, 0, 0];
+    for (let k = 0; k < 3; k++) {
+      const amb = (skyC[k] * sky + gndC[k] * (1 - sky) * 0.6) * ao * cav;
+      out[k] = A[k] * (sunC[k] * ndl * sh + amb + fire[k]) + emis[k];
+    }
+    return out;
+  }
+  const tone = v => 255 * Math.pow(1 - Math.exp(-v * 1.25), 1 / 2.2);
+
+  // Рендер полноэкранной сцены + данные о слотах для игры (в дизайн-координатах).
+  function scene(portrait, ss) {
+    ss = ss || 1;
+    const W = portrait ? 720 : 1200, H = portrait ? 1200 : 720;
+    const DES = 1.5;  // пиксели картинки на 1 дизайн-единицу (480x800 / 800x480)
+    const opt = portrait
+      ? { elev: 64, dist: 4.4, target: [0, -0.55, 0.12], fovy: 52, mouthPy: 440 * DES }
+      : { elev: 64, dist: 4.4, target: [0, -0.55, 0.12], fovy: 37, mouthPy: 262 * DES };
+    const RW = W * ss, RH = H * ss;
+    const cam = makeCam(RW, RH, Object.assign({}, opt, { mouthPy: opt.mouthPy * ss }));
+    const cv = mk(RW, RH), g = cv.getContext('2d');
+    const img = g.createImageData(RW, RH), d = img.data;
+    for (let py = 0; py < RH; py++) {
+      for (let px = 0; px < RW; px++) {
+        const dir = cam.ray(px + 0.5, py + 0.5);
+        const t = march3(cam.C, dir, 30);
+        const i = (py * RW + px) * 4;
+        let col;
+        if (t < 0) col = [0.6, 0.55, 0.45];
+        else {
+          const p = [cam.C[0] + dir[0] * t, cam.C[1] + dir[1] * t, cam.C[2] + dir[2] * t];
+          const n = normal3(p[0], p[1], p[2]);
+          col = shade3(p, n, true);
+        }
+        d[i] = tone(col[0]); d[i + 1] = tone(col[1]); d[i + 2] = tone(col[2]); d[i + 3] = 255;
+      }
+    }
+    g.putImageData(img, 0, 0);
+    let outCv = cv;
+    if (ss !== 1) {
+      outCv = mk(W, H);
+      const og = outCv.getContext('2d');
+      og.imageSmoothingQuality = 'high';
+      og.drawImage(cv, 0, 0, W, H);
+    }
+
+    // --- данные для игры ---
+    const toDes = P => { const s = cam.project(P); return [s[0] / ss / DES, s[1] / ss / DES]; };
+    const slots = SLOTS3.map(([y, deg]) => {
+      const a = deg * Math.PI / 180, r = T3.rIn(y);
+      const cs = Math.cos(a), sn = Math.sin(a);
+      const P = [r * cs, y, r * sn];
+      const nIn = [-cs, 0.21, -sn];                 // нормаль стенки внутрь
+      const t1 = [sn, 0, -cs];                      // вдоль стенки по горизонтали
+      let t2 = [0.21 * cs, 1, 0.21 * sn];           // вверх по стенке
+      const l2 = Math.hypot(t2[0], t2[1], t2[2]); t2 = t2.map(v => v / l2);
+      const P0 = [P[0] + nIn[0] * 0.03, P[1] + nIn[1] * 0.03, P[2] + nIn[2] * 0.03];
+      const c = toDes(P0);
+      const p1 = toDes([P0[0] + t1[0] * BREAD_R3, P0[1], P0[2] + t1[2] * BREAD_R3]);
+      const p2 = toDes([P0[0] - t2[0] * BREAD_R3, P0[1] - t2[1] * BREAD_R3, P0[2] - t2[2] * BREAD_R3]);
+      // освещённость точки (как у стенки, но со светлым тестом)
+      const nl = Math.hypot(nIn[0], nIn[1], nIn[2]);
+      const nn = nIn.map(v => v / nl);
+      const L = shade3(P0, nn, true);
+      const A = linc([132, 92, 62]);
+      const lum = (L[0] / A[0] * 0.3 + L[1] / A[1] * 0.55 + L[2] / A[2] * 0.15);
+      // видна ли точка с камеры
+      const dirv = [P0[0] - cam.C[0], P0[1] - cam.C[1], P0[2] - cam.C[2]];
+      const dist = Math.hypot(dirv[0], dirv[1], dirv[2]);
+      const th = march3(cam.C, dirv.map(v => v / dist), 30);
+      return {
+        x: +c[0].toFixed(2), y: +c[1].toFixed(2),
+        a: +(p1[0] - c[0]).toFixed(3), b: +(p1[1] - c[1]).toFixed(3),
+        c: +(p2[0] - c[0]).toFixed(3), d: +(p2[1] - c[1]).toFixed(3),
+        light: +clamp(lum / 1.6, 0.25, 1.1).toFixed(3),
+        visible: th > dist - 0.06
+      };
+    });
+    const mouth = [];
+    for (let k = 0; k < 64; k++) {
+      const a = (k / 64) * TAU;
+      const p = toDes([Math.cos(a) * 0.985, -0.005, Math.sin(a) * 0.985]);
+      mouth.push([+p[0].toFixed(1), +p[1].toFixed(1)]);
+    }
+    const fc = toDes(FIRE3), fr = toDes([0.55, FIRE3[1], 0]), fz = toDes([0, FIRE3[1], 0.55]);
+    const fire = { x: +fc[0].toFixed(1), y: +fc[1].toFixed(1), rx: +Math.abs(fr[0] - fc[0]).toFixed(1), ry: +Math.abs(fz[1] - fc[1]).toFixed(1) };
+    return { canvas: outCv, view: { slots, mouth, fire } };
+  }
+
   window.gen = {
     bread, dough, tamdyr, logo,
+    scene,
     bgPortrait: () => bg(true),
     bgLandscape: () => bg(false),
     png: c => c.toDataURL('image/png')
