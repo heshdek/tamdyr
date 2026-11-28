@@ -4,8 +4,13 @@ const Render = (() => {
   const TAU = Math.PI * 2;
   const HINT = 'Тап по тесту — шлёпнуть на стенку. Жёлтая рамка — чурек готов, тапни, чтобы снять.';
   const sprites = {};
-  let cv = null;
+  let cv = null;      // верхний слой: всё, что движется (очищается каждый кадр)
   let g = null;
+  let bgCv = null;    // нижний слой: фон, плашка HUD, подсказка (перерисовывается редко)
+  let bgG = null;
+  let staticKey = '';
+  let dprCap = 2;     // снижается сам, если телефон не успевает (см. adapt)
+  let slowFrames = 0;
   let L = null;
   let dpr = 1;
   let scale = 1;
@@ -62,9 +67,23 @@ const Render = (() => {
     scale = Math.min(w / L.W, h / L.H);
     ox = (w - L.W * scale) / 2;
     oy = (h - L.H * scale) / 2;
-    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    dpr = Math.min(window.devicePixelRatio || 1, dprCap);
     cv.width = Math.round(w * dpr);
     cv.height = Math.round(h * dpr);
+    bgCv.width = cv.width;
+    bgCv.height = cv.height;
+    staticKey = '';
+  }
+
+  // Автокачество: если кадры долго идут медленнее ~38 к/с, снижаем разрешение отрисовки (2 → 1.5 → 1).
+  function adapt(dt) {
+    if (dt > 0.026) slowFrames++;
+    else slowFrames = Math.max(0, slowFrames - 2);
+    if (slowFrames > 90 && dprCap > 1) {
+      dprCap = Math.max(1, dprCap - 0.5);
+      slowFrames = 0;
+      fit();
+    }
   }
 
   function toDesign(cx, cy) {
@@ -97,6 +116,13 @@ const Render = (() => {
   function setup(canvas) {
     cv = canvas;
     g = cv.getContext('2d');
+    bgCv = document.getElementById('bg');
+    if (!bgCv) {
+      bgCv = document.createElement('canvas');
+      bgCv.id = 'bg';
+      cv.parentNode.insertBefore(bgCv, cv);
+    }
+    bgG = bgCv.getContext('2d', { alpha: false });
     fit();
     window.addEventListener('resize', fit);
     readyPromise = loadSprites();
@@ -107,6 +133,38 @@ const Render = (() => {
   }
 
   // ---------- мелкие помощники ----------
+
+  // Заранее уменьшенные копии картинок: уменьшать большую PNG каждый кадр дорого.
+  const scaledCache = new WeakMap();
+  function scaled(img, w) {
+    const bw = Math.max(16, Math.ceil(w / 16) * 16);
+    if (bw >= img.width) return img;
+    let m = scaledCache.get(img);
+    if (!m) { m = new Map(); scaledCache.set(img, m); }
+    let c = m.get(bw);
+    if (!c) {
+      let src = img, sw = img.width, sh = img.height;
+      while (sw / 2 >= bw) {                 // уменьшаем ступенями по 2 — так чище
+        const t = document.createElement('canvas');
+        t.width = Math.round(sw / 2); t.height = Math.round(sh / 2);
+        t.getContext('2d').drawImage(src, 0, 0, t.width, t.height);
+        src = t; sw = t.width; sh = t.height;
+      }
+      c = document.createElement('canvas');
+      c.width = bw;
+      c.height = Math.max(1, Math.round(bw * img.height / img.width));
+      const cx = c.getContext('2d');
+      cx.imageSmoothingQuality = 'high';
+      cx.drawImage(src, 0, 0, c.width, c.height);
+      m.set(bw, c);
+    }
+    return c;
+  }
+  // Во сколько раз текущее преобразование увеличивает рисунок (для выбора размера копии).
+  function devScale() {
+    const m = g.getTransform();
+    return Math.max(Math.hypot(m.a, m.b), Math.hypot(m.c, m.d));
+  }
 
   function rr(x, y, w, h, r) {
     g.beginPath();
@@ -124,11 +182,11 @@ const Render = (() => {
     g.textAlign = 'center';
     g.textBaseline = 'alphabetic';
     if (shadow) {
-      g.shadowColor = 'rgba(0,0,0,0.6)';
-      g.shadowBlur = 8;
+      g.fillStyle = 'rgba(0,0,0,0.55)';
+      g.fillText(s, x + 1.5, y + 2);
+      g.fillStyle = color;
     }
     g.fillText(s, x, y);
-    g.shadowBlur = 0;
   }
 
   function wrap(s, maxW) {
@@ -278,18 +336,18 @@ const Render = (() => {
     return list;
   }
 
-  function drawSaxaul(G, v) {
-    const t = G.clock;
+  // Рисует дерево (кора, сучки, тени) — вызывается один раз в заготовку.
+  function paintWood(list) {
     g.lineCap = 'round';
     g.lineJoin = 'round';
-    for (const br of saxaulBranches(v)) {
+    for (const br of list) {
       const P = br.pts, n = P.length;
-      const seg = (k, w, color, ox, oy) => {
+      const seg = (k, w, color, dx, dy) => {
         g.strokeStyle = color;
         g.lineWidth = w;
         g.beginPath();
-        g.moveTo(P[k][0] + ox, P[k][1] + oy);
-        g.lineTo(P[k + 1][0] + ox, P[k + 1][1] + oy);
+        g.moveTo(P[k][0] + dx, P[k][1] + dy);
+        g.lineTo(P[k + 1][0] + dx, P[k + 1][1] + dy);
         g.stroke();
       };
       for (const tw of br.twigs) {      // сучки
@@ -297,87 +355,143 @@ const Render = (() => {
         g.lineWidth = br.w0 * 0.4;
         g.beginPath(); g.moveTo(tw[0], tw[1]); g.lineTo(tw[2], tw[3]); g.stroke();
       }
-      for (let k = 0; k < n - 1; k++) {  // тень под веткой
-        seg(k, br.w0 * (1 - 0.55 * k / (n - 1)) * 1.25, 'rgba(15,8,5,0.55)', 1.5, 2);
-      }
+      for (let k = 0; k < n - 1; k++) seg(k, br.w0 * (1 - 0.55 * k / (n - 1)) * 1.25, 'rgba(15,8,5,0.55)', 1.5, 2);
       for (let k = 0; k < n - 1; k++) {  // кора; ближе к огню — уголь
         const w = br.w0 * (1 - 0.55 * k / (n - 1));
         const burnt = k / (n - 1);
-        const c = burnt > 0.5 ? '#16100d' : burnt > 0.3 ? '#2e2420' : '#4d4038';
-        seg(k, w, c, 0, 0);
-        if (burnt < 0.5) seg(k, w * 0.28, 'rgba(150,135,120,0.35)', -w * 0.22, -w * 0.25); // блик на серой коре
+        seg(k, w, burnt > 0.5 ? '#16100d' : burnt > 0.3 ? '#2e2420' : '#4d4038', 0, 0);
+        if (burnt < 0.5) seg(k, w * 0.28, 'rgba(150,135,120,0.35)', -w * 0.22, -w * 0.25);
       }
-      g.save();                          // тлеющие трещины на углях
-      g.globalCompositeOperation = 'lighter';
-      g.setLineDash([3, 4]);
+    }
+  }
+
+  let woodCache = null;
+  function woodLayer(v) {
+    const S = dpr * scale;
+    if (woodCache && woodCache.v === v && woodCache.S === S) return woodCache;
+    const list = saxaulBranches(v);
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    const add = (x, y) => { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); };
+    for (const br of list) {
+      br.pts.forEach(p => add(p[0], p[1]));
+      br.twigs.forEach(t => { add(t[0], t[1]); add(t[2], t[3]); });
+    }
+    x0 -= 14; y0 -= 14; x1 += 14; y1 += 14;
+    const c = document.createElement('canvas');
+    c.width = Math.ceil((x1 - x0) * S);
+    c.height = Math.ceil((y1 - y0) * S);
+    const prev = g;
+    g = c.getContext('2d');
+    g.setTransform(S, 0, 0, S, -x0 * S, -y0 * S);
+    paintWood(list);
+    g = prev;
+    woodCache = { v, S, c, x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+    return woodCache;
+  }
+
+  function drawSaxaul(G, v) {
+    const t = G.clock;
+    const wl = woodLayer(v);
+    g.drawImage(wl.c, wl.x, wl.y, wl.w, wl.h);
+    // тлеющие трещины: три уровня яркости, по одному stroke на уровень
+    const buckets = [[], [], []];
+    for (const br of saxaulBranches(v)) {
+      const P = br.pts, n = P.length;
       for (let k = Math.floor(n * 0.4); k < n - 1; k++) {
         const a = 0.5 + 0.5 * Math.sin(t * 3 + br.ph + k * 1.7);
-        g.strokeStyle = 'rgba(255,' + Math.round(80 + 70 * a) + ',20,' + (0.35 + 0.5 * a) + ')';
-        g.lineWidth = br.w0 * 0.22;
-        g.beginPath(); g.moveTo(P[k][0], P[k][1]); g.lineTo(P[k + 1][0], P[k + 1][1]); g.stroke();
+        buckets[a < 0.33 ? 0 : a < 0.66 ? 1 : 2].push(P[k], P[k + 1]);
       }
-      g.setLineDash([]);
-      g.restore();
     }
+    g.save();
+    g.globalCompositeOperation = 'lighter';
+    g.lineCap = 'round';
+    g.lineWidth = v.fire.rx * 0.035;
+    const cols = ['rgba(255,90,20,0.4)', 'rgba(255,120,25,0.65)', 'rgba(255,160,40,0.9)'];
+    buckets.forEach((segs, bi) => {
+      if (!segs.length) return;
+      g.strokeStyle = cols[bi];
+      g.beginPath();
+      for (let j = 0; j < segs.length; j += 2) {
+        const A = segs[j], B = segs[j + 1];
+        for (const [u0, u1] of [[0.1, 0.4], [0.6, 0.9]]) {
+          g.moveTo(A[0] + (B[0] - A[0]) * u0, A[1] + (B[1] - A[1]) * u0);
+          g.lineTo(A[0] + (B[0] - A[0]) * u1, A[1] + (B[1] - A[1]) * u1);
+        }
+      }
+      g.stroke();
+    });
+    g.restore();
+  }
+
+  // Заготовки огня: отсвет и два вида языков пламени (рисуются один раз).
+  let fireSpr = null;
+  function fireSprites() {
+    if (fireSpr) return fireSpr;
+    const mkc = (w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; };
+    const glow = mkc(128, 128), gg = glow.getContext('2d');
+    const gr = gg.createRadialGradient(64, 64, 2, 64, 64, 64);
+    gr.addColorStop(0, 'rgba(255,150,60,1)');
+    gr.addColorStop(0.4, 'rgba(255,100,30,0.36)');
+    gr.addColorStop(1, 'rgba(255,80,20,0)');
+    gg.fillStyle = gr;
+    gg.fillRect(0, 0, 128, 128);
+    const tongue = stops => {
+      const c = mkc(64, 160), x = c.getContext('2d');
+      const lg = x.createLinearGradient(0, 160, 0, 0);
+      stops.forEach(st => lg.addColorStop(st[0], st[1]));
+      x.fillStyle = lg;
+      x.beginPath();
+      x.moveTo(4, 160);
+      x.bezierCurveTo(-2, 104, 22, 48, 32, 0);
+      x.bezierCurveTo(42, 52, 66, 108, 60, 160);
+      x.closePath();
+      x.fill();
+      return c;
+    };
+    fireSpr = {
+      glow,
+      outer: tongue([[0, 'rgba(255,190,80,0.6)'], [0.45, 'rgba(255,110,25,0.42)'], [1, 'rgba(220,50,0,0)']]),
+      inner: tongue([[0, 'rgba(255,250,210,0.75)'], [0.5, 'rgba(255,215,90,0.45)'], [1, 'rgba(255,170,40,0)']])
+    };
+    return fireSpr;
   }
 
   // Живой огонь на дне тамдыра: отсвет, горящий саксаул, языки пламени, искры.
   function drawFire(G, v) {
-    const t = G.clock, f = v.fire;
+    const t = G.clock, f = v.fire, sp = fireSprites();
     const flick = 0.85 + 0.15 * Math.sin(t * 9) + 0.06 * Math.sin(t * 23);
     g.save();
-    mouthPath(v);
-    g.clip();
     g.globalCompositeOperation = 'lighter';
-    const R = f.rx * 3.2;
-    const gr = g.createRadialGradient(f.x, f.y, 4, f.x, f.y, R);
-    gr.addColorStop(0, 'rgba(255,150,60,' + (0.5 * flick) + ')');
-    gr.addColorStop(0.4, 'rgba(255,100,30,' + (0.18 * flick) + ')');
-    gr.addColorStop(1, 'rgba(255,80,20,0)');
-    g.fillStyle = gr;
-    g.fillRect(f.x - R, f.y - R, R * 2, R * 2);
+    const R = f.rx * 1.9;
+    g.globalAlpha = 0.55 * flick;
+    g.drawImage(sp.glow, f.x - R, f.y - f.ry * 0.4 - R * 0.75, R * 2, R * 1.5);
+    g.globalAlpha = 1;
     g.globalCompositeOperation = 'source-over';
     drawSaxaul(G, v);                    // ветки поверх отсвета — тёмное дерево на фоне жара
     g.globalCompositeOperation = 'lighter';
-    // языки пламени: два слоя — широкие оранжевые и узкие жёлтые сердцевины
     for (let layer = 0; layer < 2; layer++) {
-      const n = layer ? 6 : 9;
+      const n = layer ? 4 : 7;
       for (let i = 0; i < n; i++) {
         const u = (i / (n - 1) - 0.5) * (layer ? 1.0 : 1.5);
         const ph = i * 1.9 + layer * 4.1;
         const bx = f.x + u * f.rx * 0.6 + Math.sin(t * 1.7 + ph) * 2;
         const by = f.y + f.ry * 0.3 * (1 - u * u);
-        const h = f.ry * (layer ? 0.75 : 1.05) * (1 + 0.35 * Math.sin(t * 5.3 + ph) + 0.2 * Math.sin(t * 12.7 + ph * 2)) * (1 - 0.3 * Math.abs(u));
-        const w = f.rx * (layer ? 0.13 : 0.24) * (1 - 0.25 * Math.abs(u));
+        const h = f.ry * (layer ? 0.8 : 1.1) * (1 + 0.35 * Math.sin(t * 5.3 + ph) + 0.2 * Math.sin(t * 12.7 + ph * 2)) * (1 - 0.3 * Math.abs(u));
+        const w = f.rx * (layer ? 0.16 : 0.28) * (1 - 0.25 * Math.abs(u));
         const sway = Math.sin(t * 3.1 + ph) * w * 1.1;
-        const curl = Math.sin(t * 4.3 + ph * 1.3) * w * 0.7;
-        const lg = g.createLinearGradient(bx, by, bx, by - h);
-        if (layer) {
-          lg.addColorStop(0, 'rgba(255,250,210,0.75)');
-          lg.addColorStop(0.5, 'rgba(255,215,90,0.45)');
-          lg.addColorStop(1, 'rgba(255,170,40,0)');
-        } else {
-          lg.addColorStop(0, 'rgba(255,190,80,0.6)');
-          lg.addColorStop(0.45, 'rgba(255,110,25,0.42)');
-          lg.addColorStop(1, 'rgba(220,50,0,0)');
-        }
-        g.fillStyle = lg;
-        g.beginPath();
-        g.moveTo(bx - w, by);
-        g.bezierCurveTo(bx - w * 1.15, by - h * 0.35, bx - w * 0.3 + curl, by - h * 0.7, bx + sway, by - h);
-        g.bezierCurveTo(bx + w * 0.3 + curl, by - h * 0.65, bx + w * 1.15, by - h * 0.3, bx + w, by);
-        g.closePath();
-        g.fill();
+        g.save();
+        g.translate(bx, by);
+        g.transform(1, 0, -sway / h, 1, 0, 0);   // наклон языка
+        g.drawImage(layer ? sp.inner : sp.outer, -w * 1.1, -h, w * 2.2, h);
+        g.restore();
       }
     }
-    for (let i = 0; i < 16; i++) {
+    for (let i = 0; i < 16; i++) {       // искры
       const ph = (t * 0.5 + i * 0.173) % 1;
       const sx = f.x + Math.sin(i * 12.9) * f.rx * 0.8 + Math.sin(t * 2 + i) * 3;
       const sy = f.y - ph * f.ry * 3.2;
       g.fillStyle = 'rgba(255,' + (180 + (i % 3) * 20) + ',80,' + ((1 - ph) * 0.9) + ')';
-      g.beginPath();
-      g.arc(sx, sy, 1.4, 0, TAU);
-      g.fill();
+      g.fillRect(sx - 1.1, sy - 1.1, 2.2, 2.2);
     }
     g.restore();
   }
@@ -567,7 +681,7 @@ const Render = (() => {
     if (flipped) g.scale(-1, 1); // вторая сторона: зеркалим
     if (img) {
       const s = (r * 2) / 0.88;   // в PNG чурек занимает 88% картинки, остальное — тень
-      g.drawImage(img, -s / 2, -s / 2, s, s);
+      g.drawImage(scaled(img, s * devScale()), -s / 2, -s / 2, s, s);
       g.restore();
       return;
     }
@@ -645,8 +759,6 @@ const Render = (() => {
       if (v) {
         // лепёшка на наклонной стенке: аффинное преобразование круга в эллипс
         const s = v.slots[i];
-        mouthPath(v);
-        g.clip();
         g.transform(s.a, s.b, s.c, s.d, s.x, s.y);
         g.scale(k, 2 - k);
         drawBread(1, b.stage, b.flipped, b.burnt, b.seed);
@@ -683,7 +795,7 @@ const Render = (() => {
       g.save();
       g.translate(d.x, d.y + d.r * 0.1);
       g.scale(1 + pulse * 0.12, 1 - pulse * 0.12);
-      g.drawImage(sprites.dough, -s / 2, -s / 2, s, s);
+      g.drawImage(scaled(sprites.dough, s * devScale()), -s / 2, -s / 2, s, s);
       g.restore();
     } else {
       g.save();
@@ -746,7 +858,7 @@ const Render = (() => {
     g.fillRect(p.x + p.w / 2 + 3, p.y + 11, 5, 22);
   }
 
-  function drawHUD(G) {
+  function drawHUDPanel() {
     const H = L.hud.h;
     const grd = g.createLinearGradient(0, 0, 0, H);
     grd.addColorStop(0, 'rgba(34,18,8,0.88)');
@@ -755,6 +867,9 @@ const Render = (() => {
     g.fillRect(0, 0, L.W, H);
     g.fillStyle = 'rgba(255,200,120,0.6)';
     g.fillRect(0, H - 2, L.W, 2);
+  }
+
+  function drawHUD(G) {
 
     g.textAlign = 'left';
     g.textBaseline = 'alphabetic';
@@ -843,7 +958,7 @@ const Render = (() => {
     if (sprites.logo) {
       const k = Math.min(l.w / sprites.logo.width, l.h / sprites.logo.height);
       const w = sprites.logo.width * k, h = sprites.logo.height * k;
-      g.drawImage(sprites.logo, l.x + (l.w - w) / 2, l.y + (l.h - h) / 2, w, h);
+      g.drawImage(scaled(sprites.logo, w * devScale()), l.x + (l.w - w) / 2, l.y + (l.h - h) / 2, w, h);
       return;
     }
     rr(l.x, l.y, l.w, l.h, 12);
@@ -946,33 +1061,54 @@ const Render = (() => {
 
   // ---------- главная отрисовка ----------
 
-  function draw(G) {
-    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  // Нижний слой: перерисовываем только при смене экрана, ориентации, размера или загрузке картинок.
+  function drawStatic(G) {
+    const key = [L.portrait, G.state, Object.keys(sprites).length, cv.width, cv.height].join('|');
+    if (key === staticKey) return;
+    staticKey = key;
+    const prev = g;
+    g = bgG;
+    g.setTransform(1, 0, 0, 1, 0, 0);
     g.fillStyle = '#1c120c';
-    g.fillRect(0, 0, cv.width, cv.height);
+    g.fillRect(0, 0, bgCv.width, bgCv.height);
+    g.setTransform(dpr * scale, 0, 0, dpr * scale, dpr * ox, dpr * oy);
+    drawBackground();
+    if (G.state !== 'menu') {
+      drawHUDPanel();
+      drawHint();
+    }
+    if (G.state === 'playing') drawLogo();
+    g = prev;
+  }
+
+  // Верхний слой: очищаем и рисуем только то, что двигается.
+  function draw(G) {
+    drawStatic(G);
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.clearRect(0, 0, cv.width, cv.height);
     g.setTransform(dpr * scale, 0, 0, dpr * scale, dpr * ox, dpr * oy);
 
     g.save();
     if (G.shake > 0) {
-      const s = G.shake * 12;
-      g.translate((Math.random() - 0.5) * s, (Math.random() - 0.5) * s);
+      const sh = G.shake * 12;
+      g.translate((Math.random() - 0.5) * sh, (Math.random() - 0.5) * sh);
     }
-    drawBackground();
     drawTamdyr(G);
     drawBreads(G);
     if (G.state !== 'menu') {
       drawDough(G);
-      drawHUD(G);
-      drawOrders(G);
-      drawHint();
       drawPopups(G);
     }
     g.restore();
 
+    if (G.state !== 'menu') {
+      drawHUD(G);
+      drawOrders(G);
+    }
     drawOverlay(G);
-    drawLogo();
+    if (G.state !== 'playing') drawLogo();
     drawButtons(G);
   }
 
-  return { setup, whenReady, draw, layout, buttons, toDesign, toClient, slotAt, slotCenter };
+  return { setup, whenReady, adapt, draw, layout, buttons, toDesign, toClient, slotAt, slotCenter };
 })();
