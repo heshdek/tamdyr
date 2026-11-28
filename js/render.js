@@ -2,7 +2,6 @@
 // Рисует всё кодом; если в assets/ есть PNG и CONFIG.loadPngs = true, берёт картинки оттуда.
 const Render = (() => {
   const TAU = Math.PI * 2;
-  const HINT = 'Тап по тесту — шлёпнуть на стенку. Жёлтая рамка — чурек готов, тапни, чтобы снять.';
   const sprites = {};
   let cv = null;      // верхний слой: всё, что движется (очищается каждый кадр)
   let g = null;
@@ -37,6 +36,7 @@ const Render = (() => {
         hint: { x: 172, y: 746, w: 176, lh: 14 },
         logo: { x: 362, y: 690, w: 106, h: 98 },
         btn: { w: 250, h: 64, y0: 400, step: 100 },
+        menu: { y0: 370, step: 84 },   // 4 кнопки меню: не заходят на логотип
         titleDY: -170
       };
     }
@@ -56,6 +56,7 @@ const Render = (() => {
       hint: { x: 20, y: 330, w: 150, lh: 15 },
       logo: { x: 20, y: 396, w: 112, h: 72 },
       btn: { w: 240, h: 52, y0: 220, step: 68 },
+      menu: { y0: 200, step: 64 },
       titleDY: -110
     };
   }
@@ -815,7 +816,7 @@ const Render = (() => {
       g.fill();
       g.restore();
     }
-    text('Hamyr', d.x, d.y + d.r + 22, 'bold 14px system-ui, sans-serif', '#4a2a12');
+    text(Lang.t('dough'), d.x, d.y + d.r + 22, 'bold 14px system-ui, sans-serif', '#4a2a12');
   }
 
   function drawIcons(G) {
@@ -875,10 +876,10 @@ const Render = (() => {
     g.textBaseline = 'alphabetic';
     g.font = 'bold 26px system-ui, sans-serif';
     g.fillStyle = '#ffe2a8';
-    g.fillText('Ball: ' + G.score, L.score.x, L.score.y);
+    g.fillText(Lang.t('score') + ': ' + G.score, L.score.x, L.score.y);
     g.font = '16px system-ui, sans-serif';
     g.fillStyle = '#f3c98a';
-    g.fillText('Seriýa: ' + G.streak, L.streak.x, L.streak.y);
+    g.fillText(Lang.t('streak') + ': ' + G.streak, L.streak.x, L.streak.y);
 
     const hr = L.hearts;
     for (let i = 0; i < CONFIG.maxMistakes; i++) {
@@ -902,7 +903,7 @@ const Render = (() => {
       g.fillStyle = '#5a3414';
       g.textAlign = 'left';
       g.textBaseline = 'alphabetic';
-      g.fillText('Sargyt', c.x + 10, c.y + 18);
+      g.fillText(Lang.t('order'), c.x + 10, c.y + 18);
 
       // картинка заказанного чурека (стадия 4)
       g.save();
@@ -932,7 +933,7 @@ const Render = (() => {
     g.shadowColor = v ? 'rgba(255,245,225,0.9)' : 'rgba(0,0,0,0.6)';
     g.shadowBlur = 3;
     g.fillStyle = v ? '#3a2412' : '#fff1d6';
-    wrap(HINT, h.w).forEach((ln, i) => g.fillText(ln, h.x, h.y + i * h.lh));
+    wrap(Lang.t('hint'), h.w).forEach((ln, i) => g.fillText(ln, h.x, h.y + i * h.lh));
     g.shadowBlur = 0;
   }
 
@@ -979,9 +980,10 @@ const Render = (() => {
     const at = (id, cy) => out.push({ id, x: L.W / 2 - b.w / 2, y: cy - b.h / 2, w: b.w, h: b.h });
     switch (G.state) {
       case 'menu':
-        at('start', b.y0);
-        at('record', b.y0 + b.step);
-        at('sound', b.y0 + 2 * b.step);
+        at('start', L.menu.y0);
+        at('record', L.menu.y0 + L.menu.step);
+        at('sound', L.menu.y0 + 2 * L.menu.step);
+        at('lang', L.menu.y0 + 3 * L.menu.step);
         break;
       case 'paused':
         at('resume', b.y0);
@@ -999,17 +1001,12 @@ const Render = (() => {
     return out;
   }
 
-  const TXT = {
-    start: ['Başla', 'Начать'],
-    resume: ['Dowam et', 'Продолжить'],
-    restart: ['Täzeden', 'Заново'],
-    menu: ['Menýu', 'В меню']
-  };
-
   function labelOf(G, id) {
-    if (id === 'record') return G.showRecord ? ['Rekord: ' + G.record, 'тап — назад'] : ['Rekord', 'Рекорд'];
-    if (id === 'sound') return Sfx.isOn() ? ['Ses: açyk', 'Звук: вкл'] : ['Ses: öçük', 'Звук: выкл'];
-    return TXT[id];
+    switch (id) {
+      case 'record': return G.showRecord ? [Lang.t('recordValue', G.record), Lang.t('back')] : [Lang.t('record'), ''];
+      case 'sound': return [Lang.t(Sfx.isOn() ? 'soundOn' : 'soundOff'), ''];
+      default: return [Lang.t(id), ''];   // start, lang, resume, restart, menu
+    }
   }
 
   function drawButtons(G) {
@@ -1027,8 +1024,13 @@ const Render = (() => {
       g.strokeStyle = '#4a2410';
       g.stroke();
       const cx = b.x + b.w / 2;
-      text(pair[0], cx, b.y + b.h * 0.45, (small ? 'bold 20px' : 'bold 22px') + ' system-ui, sans-serif', '#2a1409');
-      text(pair[1], cx, b.y + b.h * 0.45 + 16, '12px system-ui, sans-serif', '#4a2410');
+      const font = (small ? 'bold 20px' : 'bold 22px') + ' system-ui, sans-serif';
+      if (pair[1]) {
+        text(pair[0], cx, b.y + b.h * 0.45, font, '#2a1409');
+        text(pair[1], cx, b.y + b.h * 0.45 + 16, '12px system-ui, sans-serif', '#4a2410');
+      } else {
+        text(pair[0], cx, b.y + b.h / 2 + 7, font, '#2a1409');
+      }
     }
   }
 
@@ -1041,19 +1043,18 @@ const Render = (() => {
     const cx = L.W / 2, y0 = L.btn.y0;
     if (G.state === 'menu') {
       dim(0.4);
-      text('TAMDYR', cx, y0 + L.titleDY, 'bold 56px Georgia, serif', '#ffd98a', true);
-      text('Пекарь чурека в тамдыре', cx, y0 + L.titleDY + 34, '16px system-ui, sans-serif', '#f6dcb0', true);
+      const my = L.menu.y0 + L.titleDY;
+      text('TAMDYR', cx, my, 'bold 56px Georgia, serif', '#ffd98a', true);
+      text(Lang.t('subtitle'), cx, my + 34, '16px system-ui, sans-serif', '#f6dcb0', true);
     } else if (G.state === 'paused') {
       dim(0.55);
-      text('Pauza', cx, y0 - 120, 'bold 44px Georgia, serif', '#ffd98a', true);
-      text('Пауза', cx, y0 - 92, '16px system-ui, sans-serif', '#f6dcb0', true);
+      text(Lang.t('pause'), cx, y0 - 110, 'bold 44px Georgia, serif', '#ffd98a', true);
     } else if (G.state === 'over') {
       dim(0.6);
-      text('Oýun gutardy', cx, y0 - 120, 'bold 40px Georgia, serif', '#ffd98a', true);
-      text('Игра окончена', cx, y0 - 92, '16px system-ui, sans-serif', '#f6dcb0', true);
-      text('Ball: ' + G.score, cx, y0 - 60, 'bold 24px system-ui, sans-serif', '#fff3d6', true);
-      text('Rekord: ' + G.record, cx, y0 - 32, '18px system-ui, sans-serif', '#f3c98a', true);
-      if (G.newRecord) text('Täze rekord! · Новый рекорд!', cx, y0 - 6, 'bold 16px system-ui, sans-serif', '#ffb36b', true);
+      text(Lang.t('gameOver'), cx, y0 - 110, 'bold 40px Georgia, serif', '#ffd98a', true);
+      text(Lang.t('score') + ': ' + G.score, cx, y0 - 60, 'bold 24px system-ui, sans-serif', '#fff3d6', true);
+      text(Lang.t('recordValue', G.record), cx, y0 - 32, '18px system-ui, sans-serif', '#f3c98a', true);
+      if (G.newRecord) text(Lang.t('newRecord'), cx, y0 - 6, 'bold 18px system-ui, sans-serif', '#ffb36b', true);
     }
   }
 
@@ -1063,7 +1064,7 @@ const Render = (() => {
 
   // Нижний слой: перерисовываем только при смене экрана, ориентации, размера или загрузке картинок.
   function drawStatic(G) {
-    const key = [L.portrait, G.state, Object.keys(sprites).length, cv.width, cv.height].join('|');
+    const key = [L.portrait, G.state, Lang.current(), Object.keys(sprites).length, cv.width, cv.height].join('|');
     if (key === staticKey) return;
     staticKey = key;
     const prev = g;

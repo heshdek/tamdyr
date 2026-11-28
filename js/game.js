@@ -3,7 +3,7 @@
 // ===================================================================
 
 const CONFIG = {
-  version: '6',                      // меняй при каждой выкладке — браузер не возьмёт старое из кэша
+  version: '7',                      // меняй при каждой выкладке — браузер не возьмёт старое из кэша
   // --- выпечка ---
   bakeTime: 25,                      // сек от прилипания до готовности (20–30)
   stageStarts: [0, 0.25, 0.5, 1.0],  // доли bakeTime: старт стадий 1, 2, 3 и 4 (готово)
@@ -152,7 +152,7 @@ const Game = (() => {
     const count = G.breads.filter(Boolean).length;
     const i = G.breads.indexOf(null);
     if (i < 0 || count >= CONFIG.maxBreads) {
-      popup(L.dough.x, L.dough.y - 60, 'Tamdyr dolu', '#ffd98a');
+      popup(L.dough.x, L.dough.y - 60, Lang.t('full'), '#ffd98a');
       return;
     }
     G.breads[i] = { t: 0, age: 0, stage: 1, burnt: false, flipped: false, readyFx: false, seed: Math.random() * 1000 };
@@ -174,13 +174,13 @@ const Game = (() => {
       if (b.rawTap && G.time - b.rawTap < 1.5) {
         G.breads[i] = null;
         G.streak = 0;
-        popup(x, y - 30, 'Çig · сырой', '#ffd0a0');
+        popup(x, y - 30, Lang.t('raw'), '#ffd0a0');
         Sfx.flip();
         return;
       }
       b.rawTap = G.time;
       const left = Math.max(1, Math.ceil(CONFIG.bakeTime - b.t));
-      popup(x, y - 30, 'Entek bişmedi · ещё ' + left + ' с', '#fff1c8');
+      popup(x, y - 30, Lang.t('notReady', left), '#fff1c8');
       return;
     }
     G.breads[i] = null;          // готовый — снимаем одним тапом
@@ -209,6 +209,9 @@ const Game = (() => {
         break;
       case 'sound':
         Sfx.toggle();
+        break;
+      case 'lang':
+        Lang.toggle();
         break;
       case 'pause':
         if (G.state === 'playing') G.state = 'paused';
@@ -266,7 +269,7 @@ const Game = (() => {
         b.burnt = true;
         b.stage = 4;
         const [x, y] = Render.slotCenter(i);
-        strike('Köýdi! Сгорел', x, y - 40);
+        strike(Lang.t('burnt'), x, y - 40);
       }
     }
 
@@ -275,7 +278,7 @@ const Game = (() => {
       if (G.time - G.orders[k].born >= CONFIG.orderTimeout) {
         G.orders.splice(k, 1);
         const c = L.orders[Math.min(k, L.orders.length - 1)];
-        strike('Sargyt geçdi! Заказ пропал', c.x + c.w / 2, c.y + c.h + 14);
+        strike(Lang.t('orderLost'), c.x + c.w / 2, c.y + c.h + 14);
       }
     }
     // заказы: новый каждые orderMin..orderMax секунд, пока есть место в очереди
@@ -300,6 +303,7 @@ const Game = (() => {
   function boot() {
     G.record = loadRecord();
     Sfx.load();
+    Lang.load();
     const cv = document.getElementById('c');
     Render.setup(cv);
 
