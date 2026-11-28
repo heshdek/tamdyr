@@ -3,7 +3,7 @@
 // ===================================================================
 
 const CONFIG = {
-  version: '9',                      // меняй при каждой выкладке — браузер не возьмёт старое из кэша
+  version: '10',                     // при выкладке меняй здесь, в version.txt и в ?v= в index.html
   // --- выпечка ---
   bakeTime: 25,                      // сек от прилипания до готовности (20–30)
   stageStarts: [0, 0.25, 0.5, 1.0],  // доли bakeTime: старт стадий 1, 2, 3 и 4 (готово)
@@ -300,6 +300,27 @@ const Game = (() => {
     }
   }
 
+  // Автообновление: на сайте (http/https) сверяем версию с version.txt в обход кэша.
+  // Если на сервере новее — перезагружаемся на свежую страницу. Только в меню или после конца игры.
+  function checkUpdate() {
+    if (!/^https?:$/.test(location.protocol) || !window.fetch) return;
+    if (G.state === 'playing' || G.state === 'paused') return;
+    fetch('version.txt?t=' + Date.now(), { cache: 'no-store' })
+      .then(r => (r.ok ? r.text() : ''))
+      .then(v => {
+        v = (v || '').trim();
+        if (!v || v === CONFIG.version) return;
+        if (G.state === 'playing' || G.state === 'paused') return;
+        const key = 'tamdyr.reloadedTo';
+        let tried = null;
+        try { tried = sessionStorage.getItem(key); } catch (e) { /* нет хранилища */ }
+        if (tried === v) return;                  // уже перезагружались на эту версию — не зацикливаемся
+        try { sessionStorage.setItem(key, v); } catch (e) { /* нет хранилища */ }
+        location.replace(location.pathname + '?v=' + encodeURIComponent(v));
+      })
+      .catch(() => { /* нет сети — играем в то, что есть */ });
+  }
+
   function boot() {
     G.record = loadRecord();
     Sfx.load();
@@ -319,7 +340,9 @@ const Game = (() => {
     });
     document.addEventListener('visibilitychange', () => {
       if (document.hidden && G.state === 'playing') G.state = 'paused';
+      if (!document.hidden) checkUpdate();
     });
+    checkUpdate();
 
     // Для проверок в консоли: читать состояние и менять CONFIG.
     window.Tamdyr = { CONFIG, state: G, start: startGame, tap: onPointer, layout: Render.layout, toClient: Render.toClient, slotCenter: Render.slotCenter };
