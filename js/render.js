@@ -28,7 +28,7 @@ const Render = (() => {
         hearts: { x: 262, y: 66, gap: 30, r: 11 },
         sound: { x: 336, y: 12, w: 44, h: 44 },
         pause: { x: 392, y: 12, w: 44, h: 44 },
-        orders: [0, 1, 2, 3].map(i => ({ x: 16 + i * 116, y: 108, w: 104, h: 84 })),
+        orders: [0, 1, 2, 3, 4].map(i => ({ x: 16 + i * 90, y: 108, w: 82, h: 84 })),
         tam: { cx: 240, mouthY: 300, bottomY: 606, rx: 168, ry: 40 },
         slots: [[120, 384], [240, 384], [360, 384], [120, 504], [240, 504], [360, 504]],
         wallY: 300, groundY: 640,
@@ -48,7 +48,7 @@ const Render = (() => {
       hearts: { x: 420, y: 34, gap: 28, r: 10 },
       sound: { x: 698, y: 10, w: 40, h: 40 },
       pause: { x: 748, y: 10, w: 40, h: 40 },
-      orders: [0, 1, 2, 3].map(i => ({ x: 648, y: 76 + i * 96, w: 136, h: 86 })),
+      orders: [0, 1, 2, 3, 4].map(i => ({ x: 648, y: 74 + i * 79, w: 136, h: 72 })),
       tam: { cx: 330, mouthY: 146, bottomY: 416, rx: 150, ry: 32 },
       slots: [[250, 240], [330, 240], [410, 240], [250, 340], [330, 340], [410, 340]],
       wallY: 170, groundY: 416,
@@ -941,34 +941,43 @@ const Render = (() => {
   function drawOrders(G) {
     L.orders.forEach((c, i) => {
       const o = G.orders[i];
+      const leftSec = o ? Math.max(0, CONFIG.orderTimeout - (G.time - o.born)) : 0;
+      const hurry = o && leftSec <= CONFIG.orderUrgent;
+      const pulse = hurry ? 0.5 + 0.5 * Math.sin(G.clock * 8) : 0;
       rr(c.x, c.y, c.w, c.h, 10);
-      g.fillStyle = o ? 'rgba(255,240,210,0.96)' : 'rgba(30,16,8,0.35)';
+      g.fillStyle = !o ? 'rgba(30,16,8,0.35)' : hurry ? 'rgba(255,' + Math.round(228 - 40 * pulse) + ',' + Math.round(200 - 60 * pulse) + ',0.97)' : 'rgba(255,240,210,0.96)';
       g.fill();
-      g.lineWidth = 2;
-      g.strokeStyle = o ? '#7a4a1e' : 'rgba(255,220,160,0.35)';
+      g.lineWidth = hurry ? 2.5 + pulse * 1.5 : 2;
+      g.strokeStyle = !o ? 'rgba(255,220,160,0.35)' : hurry ? 'rgba(210,60,30,' + (0.6 + 0.4 * pulse) + ')' : '#7a4a1e';
       g.stroke();
       if (!o) return;
 
+      // подпись и секунды до конца
+      g.textBaseline = 'alphabetic';
       g.font = 'bold 12px system-ui, sans-serif';
       g.fillStyle = '#5a3414';
       g.textAlign = 'left';
-      g.textBaseline = 'alphabetic';
-      g.fillText(Lang.t('order'), c.x + 10, c.y + 18);
+      g.fillText(Lang.t('order'), c.x + 8, c.y + 16);
+      g.textAlign = 'right';
+      g.fillStyle = hurry ? '#c0392b' : '#7a5a3a';
+      g.fillText(Math.ceil(leftSec) + '', c.x + c.w - 8, c.y + 16);
 
       // картинка заказанного чурека (стадия 4)
+      const r = Math.min(19, (c.h - 40) / 2);
       g.save();
-      g.translate(c.x + c.w / 2, c.y + 44);
-      drawBread(19, 4, false, false, 7 + i);
+      g.translate(c.x + c.w / 2, c.y + 22 + r);
+      drawBread(r, 4, false, false, 7 + i);
       g.restore();
 
       // полоска времени до пропажи заказа
-      const left = Math.max(0, Math.min(1, 1 - (G.time - o.born) / CONFIG.orderTimeout));
-      rr(c.x + 10, c.y + c.h - 16, c.w - 20, 8, 4);
+      const left = leftSec / CONFIG.orderTimeout;
+      const by = c.y + c.h - 12;
+      rr(c.x + 8, by, c.w - 16, 6, 3);
       g.fillStyle = 'rgba(90,50,20,0.25)';
       g.fill();
       if (left > 0.01) {
-        g.fillStyle = left > 0.3 ? '#6fae4a' : '#d4502f';
-        rr(c.x + 10, c.y + c.h - 16, (c.w - 20) * left, 8, 4);
+        g.fillStyle = hurry ? '#d4502f' : left > 0.5 ? '#6fae4a' : '#e0a030';
+        rr(c.x + 8, by, (c.w - 16) * left, 6, 3);
         g.fill();
       }
     });

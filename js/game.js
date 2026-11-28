@@ -3,7 +3,7 @@
 // ===================================================================
 
 const CONFIG = {
-  version: '17',                     // при выкладке меняй здесь, в version.txt и в ?v= в index.html
+  version: '18',                     // при выкладке меняй здесь, в version.txt и в ?v= в index.html
   // --- выпечка ---
   bakeTime: 25,                      // сек от прилипания до готовности (20–30)
   stageStarts: [0, 0.25, 0.5, 1.0],  // доли bakeTime: старт стадий 1, 2, 3 и 4 (готово)
@@ -11,10 +11,11 @@ const CONFIG = {
   maxBreads: 6,                      // одновременно на стенках тамдыра (не больше 6)
 
   // --- заказы ---
-  maxOrders: 4,                      // очередь заказов
+  maxOrders: 5,                      // очередь заказов (6 лепёшек на стенке, 5 заказов — есть запас, но не скучно)
   orderMin: 6,                       // интервал между заказами, сек
   orderMax: 8,
   orderTimeout: 40,                  // сек на выполнение заказа
+  orderUrgent: 10,                   // за сколько сек до конца заказ «торопит» (звук + мигание)
 
   // --- очки и ошибки ---
   maxMistakes: 3,                    // ошибок до конца игры
@@ -281,7 +282,12 @@ const Game = (() => {
 
     // заказы: истёкший — ошибка
     for (let k = G.orders.length - 1; k >= 0; k--) {
-      if (G.time - G.orders[k].born >= CONFIG.orderTimeout) {
+      const o = G.orders[k];
+      if (!o.urgent && CONFIG.orderTimeout - (G.time - o.born) <= CONFIG.orderUrgent) {
+        o.urgent = true;
+        Sfx.urgent();              // осталось мало времени — тихое «тук-тук»
+      }
+      if (G.time - o.born >= CONFIG.orderTimeout) {
         G.orders.splice(k, 1);
         const c = L.orders[Math.min(k, L.orders.length - 1)];
         strike(Lang.t('orderLost'), c.x + c.w / 2, c.y + c.h + 14);
@@ -291,7 +297,8 @@ const Game = (() => {
     if (G.orders.length < CONFIG.maxOrders) {
       G.nextOrderIn -= dt;
       if (G.nextOrderIn <= 0) {
-        G.orders.push({ born: G.time });
+        G.orders.push({ born: G.time, urgent: false });
+        Sfx.newOrder();            // пришёл заказ — «динь-дон»
         G.nextOrderIn = rand(CONFIG.orderMin, CONFIG.orderMax);
       }
     } else {

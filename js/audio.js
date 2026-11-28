@@ -102,7 +102,24 @@ const Sfx = (() => {
     const t = ctx.currentTime;
     marimba(t, 523.3, 0.1, 0.45);
     marimba(t + 0.09, 659.3, 0.09, 0.45);
-    marimba(t + 0.18, 784, 0.09, 0.7);
+    marimba(t + 0.18, 784, 0.09, 0.5);
+    marimba(t + 0.27, 1046.5, 0.07, 0.8);
+  }
+
+  // Пришёл новый заказ: мягкое «динь-дон».
+  function newOrder() {
+    if (!live()) return;
+    const t = ctx.currentTime;
+    marimba(t, 784, 0.085, 0.5);
+    marimba(t + 0.16, 1046.5, 0.075, 0.7);
+  }
+
+  // Заказ скоро пропадёт: тихое «тук-тук» пониже — пора поторопиться.
+  function urgent() {
+    if (!live()) return;
+    const t = ctx.currentTime;
+    marimba(t, 440, 0.08, 0.22);
+    marimba(t + 0.18, 440, 0.08, 0.3);
   }
 
   // Убрали сгоревший или сырой: тихий глухой «тук».
@@ -130,5 +147,5 @@ const Sfx = (() => {
     return on;
   }
 
-  return { load, unlock, toggle, isOn, slap, click, take, flip, good, fail };
+  return { load, unlock, toggle, isOn, slap, click, take, flip, good, fail, newOrder, urgent };
 })();
