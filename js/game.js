@@ -3,7 +3,7 @@
 // ===================================================================
 
 const CONFIG = {
-  version: '11',                     // при выкладке меняй здесь, в version.txt и в ?v= в index.html
+  version: '12',                     // при выкладке меняй здесь, в version.txt и в ?v= в index.html
   // --- выпечка ---
   bakeTime: 25,                      // сек от прилипания до готовности (20–30)
   stageStarts: [0, 0.25, 0.5, 1.0],  // доли bakeTime: старт стадий 1, 2, 3 и 4 (готово)
@@ -38,6 +38,7 @@ const CONFIG = {
     bread_burnt: 'bread_burnt.png'
   },
   volume: 0.6,
+  musicVolume: 0.45,                 // громкость фоновой музыки (0 — выключить)
 
   // --- хранилище (localStorage, с try/catch) ---
   recordKey: 'tamdyr.record',
@@ -248,6 +249,7 @@ const Game = (() => {
     G.shake = Math.max(0, G.shake - dt);
     for (const p of G.popups) p.age += dt;
     G.popups = G.popups.filter(p => p.age < p.life);
+    Sfx.music(CONFIG.musicVolume > 0 && G.state !== 'paused' && !document.hidden);
 
     if (G.state !== 'playing') return;
     G.time += dt;
