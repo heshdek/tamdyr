@@ -107,7 +107,10 @@ const Render = (() => {
       const img = new Image();
       img.onload = () => { sprites[key] = img; res(); };
       img.onerror = () => res();
-      img.src = CONFIG.assetPath + CONFIG.assets[key] + '?v=' + CONFIG.version;
+      const file = CONFIG.assets[key];
+      // в однофайловой версии (tamdyr.html) картинки вшиты как data:URI
+      const inl = window.TAMDYR_ASSETS && window.TAMDYR_ASSETS[file];
+      img.src = inl || CONFIG.assetPath + file + '?v=' + CONFIG.version;
     }));
     return Promise.race([Promise.all(jobs), new Promise(res => setTimeout(res, 4000))]);
   }
