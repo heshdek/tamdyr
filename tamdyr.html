@@ -250,36 +250,47 @@ const Sfx = (() => {
     burst(t, 0.3, { type: 'lowpass', f: 400, q: 0.7, gain: 0.3 });
   }
 
-  // ================== МУЗЫКА: медитативный эмбиент ==================
-  // Тёплый гул (как бурдон дутара) + редкий мягкий напев флейты (как тюйдук) + долгое эхо.
-  // Никаких ударов и щипков: всё на синусах с плавным вступлением и затуханием.
-  const NOTE = {
-    G2: 98.0, A2: 110.0, E3: 164.81, A3: 220.0, B3: 246.94, C4: 261.63, D4: 293.66,
-    E4: 329.63, G4: 392.0, A4: 440.0
+  // ================== МУЗЫКА: светлый народный напев ==================
+  // Ре мажор, 6/8, лёгкий «пританцовывающий» шаг. Переборы как у калимбы, напев мягким свистком,
+  // тихий бас. Чередуются куплет (с напевом) и проигрыш (только переборы) — не надоедает.
+  // Без ударных и резких атак.
+  const F = {
+    G2: 98.0, A2: 110.0, C3: 130.81, D3: 146.83,
+    C4: 261.63, 'C#4': 277.18, D4: 293.66, E4: 329.63, 'F#4': 369.99, G4: 392.0, A4: 440.0, B4: 493.88,
+    C5: 523.25, 'C#5': 554.37, D5: 587.33, E5: 659.25
   };
-  // Мотивы флейты: [нота или null (тишина), секунды]. Пентатоника ля минор — без резких интервалов.
-  const PHRASES = [
-    [['E4', 2.4], ['D4', 1.2], ['C4', 1.2], ['A3', 3.6], [null, 2.6]],
-    [['C4', 1.6], ['D4', 1.6], ['E4', 1.8], ['G4', 1.2], ['E4', 3.4], [null, 2.8]],
-    [['E4', 2.4], ['D4', 1.2], ['C4', 1.2], ['A3', 3.6], [null, 2.6]],
-    [['A4', 2.8], ['G4', 1.2], ['E4', 1.6], ['D4', 3.4], [null, 3.0]],
-    [['C4', 1.6], ['D4', 1.6], ['E4', 1.8], ['G4', 1.2], ['E4', 3.4], [null, 2.8]],
-    [['E4', 1.8], ['C4', 1.6], ['D4', 1.2], ['A3', 4.4], [null, 4.0]]
+  // 8 тактов: бас, аккорд для перебора, напев [нота|null, восьмые]
+  const BARS = [
+    { bass: 'D3', arp: ['D4', 'F#4', 'A4'], mel: [['A4', 2], ['F#4', 1], ['A4', 1], ['B4', 1], ['A4', 1]] },
+    { bass: 'G2', arp: ['D4', 'G4', 'B4'], mel: [['G4', 2], ['B4', 1], ['D5', 3]] },
+    { bass: 'A2', arp: ['C#4', 'E4', 'A4'], mel: [['C#5', 2], ['B4', 1], ['A4', 1], ['G4', 1], ['E4', 1]] },
+    { bass: 'D3', arp: ['D4', 'F#4', 'A4'], mel: [['F#4', 3], [null, 3]] },
+    { bass: 'D3', arp: ['D4', 'F#4', 'A4'], mel: [['D5', 2], ['C#5', 1], ['D5', 1], ['E5', 1], ['D5', 1]] },
+    { bass: 'C3', arp: ['C4', 'E4', 'G4'], mel: [['C5', 2], ['A4', 1], ['G4', 1], ['A4', 1], ['C5', 1]] },  // народный до-бекар
+    { bass: 'G2', arp: ['D4', 'G4', 'B4'], mel: [['B4', 2], ['A4', 1], ['G4', 3]] },
+    { bass: 'D3', arp: ['D4', 'F#4', 'A4'], mel: [['A4', 2], ['F#4', 1], ['E4', 1], ['D4', 2]] }
   ];
-  const SCALE = ['A3', 'C4', 'D4', 'E4', 'G4', 'A4'];
-  // Четвёртый голос гула медленно ходит — гармония «переливается»
-  const PAD_COLOR = ['C4', 'D4', 'C4', 'B3'];
+  const ARP = [0, 1, 2, 1, 2, 1];        // перебор внутри такта
+  const EIGHTH = 0.2;                    // ~100 ударов в минуту по четвертям с точкой — бодро, но не спешно
+  let melAt = null;                      // для каждого такта: позиция → [нота, длительность]
+  let musicGain = null, revSend = null, musicTimer = null, musicWant = false, musicPlaying = false;
+  let slot = 0, nextSlotTime = 0;
 
-  let musicGain = null, reverb = null, revSend = null;
-  let pad = null, musicTimer = null, musicWant = false, musicPlaying = false;
-  let phraseIdx = 0, noteIdx = 0, nextNoteTime = 0, colorIdx = 0, nextColorTime = 0;
+  function prepSong() {
+    melAt = BARS.map(bar => {
+      const m = {};
+      let pos = 0;
+      for (const [n, d] of bar.mel) { if (n) m[pos] = [n, d]; pos += d; }
+      return m;
+    });
+  }
 
   function makeIR(sec) {
     const sr = ctx.sampleRate, len = Math.floor(sr * sec);
     const b = ctx.createBuffer(2, len, sr);
     for (let ch = 0; ch < 2; ch++) {
       const d = b.getChannelData(ch);
-      for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 3);
+      for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 4);
     }
     return b;
   }
@@ -289,143 +300,135 @@ const Sfx = (() => {
     musicGain = ctx.createGain();
     musicGain.gain.value = 0.0001;
     musicGain.connect(master);
-    reverb = ctx.createConvolver();
-    reverb.buffer = makeIR(2.6);
+    const rev = ctx.createConvolver();
+    rev.buffer = makeIR(1.5);             // короткое светлое эхо, не «зал»
     const wet = ctx.createGain();
-    wet.gain.value = 0.7;
-    reverb.connect(wet);
+    wet.gain.value = 0.35;
+    rev.connect(wet);
     wet.connect(musicGain);
     revSend = ctx.createGain();
-    revSend.gain.value = 1;
-    revSend.connect(reverb);
+    revSend.connect(rev);
   }
 
-  // Гул: на каждый тон два чуть расстроенных синуса, общий мягкий фильтр, который медленно «дышит».
-  function startPad(t) {
-    const out = ctx.createGain();
-    out.gain.setValueAtTime(0.0001, t);
-    out.gain.linearRampToValueAtTime(0.11, t + 4);
-    const filt = ctx.createBiquadFilter();
-    filt.type = 'lowpass';
-    filt.frequency.value = 650;
-    filt.Q.value = 0.5;
-    filt.connect(out);
-    out.connect(musicGain);
-    const send = ctx.createGain();
-    send.gain.value = 0.35;
-    out.connect(send);
-    send.connect(revSend);
-    const nodes = [];
-    const lfo = ctx.createOscillator();                 // очень медленное раскрытие фильтра
-    lfo.frequency.value = 0.035;
-    const lfoG = ctx.createGain();
-    lfoG.gain.value = 260;
-    lfo.connect(lfoG); lfoG.connect(filt.frequency);
-    lfo.start(t); nodes.push(lfo);
-    const breathe = ctx.createOscillator();             // лёгкое «дыхание» громкости
-    breathe.frequency.value = 0.07;
-    const bG = ctx.createGain();
-    bG.gain.value = 0.025;
-    breathe.connect(bG); bG.connect(out.gain);
-    breathe.start(t); nodes.push(breathe);
-    const voices = [['A2', 1.0], ['E3', 0.7], ['A3', 0.45], [PAD_COLOR[0], 0.28]];
-    const oscs = voices.map(([n, v]) => {
-      const vg = ctx.createGain();
-      vg.gain.value = v * 0.5;
-      vg.connect(filt);
-      const pair = [0, 5].map(cents => {
-        const o = ctx.createOscillator();
-        o.type = 'sine';
-        o.frequency.value = NOTE[n];
-        o.detune.value = cents;
-        o.connect(vg);
-        o.start(t);
-        nodes.push(o);
-        return o;
-      });
-      return pair;
-    });
-    return { out, nodes, color: oscs[3] };
-  }
-
-  // Флейта: синус + тихая октава, плавная атака, вибрато появляется постепенно, лёгкое дыхание.
-  function flute(name, t, dur, vel) {
-    const f = NOTE[name];
-    const env = ctx.createGain();
-    env.gain.setValueAtTime(0.0001, t);
-    env.gain.linearRampToValueAtTime(vel, t + 0.45);
-    env.gain.setValueAtTime(vel, t + Math.max(0.5, dur - 0.2));
-    env.gain.setTargetAtTime(0.0001, t + Math.max(0.5, dur - 0.2), 0.45);
+  function voiceOut(node, send) {
     const lp = ctx.createBiquadFilter();
     lp.type = 'lowpass';
-    lp.frequency.value = 1800;
-    env.connect(lp);
+    lp.frequency.value = 3200;            // срезаем звон — звук мягкий
+    node.connect(lp);
     lp.connect(musicGain);
-    const send = ctx.createGain();
-    send.gain.value = 0.8;
-    lp.connect(send);
-    send.connect(revSend);
-    const stopAt = t + dur + 3;
+    const sg = ctx.createGain();
+    sg.gain.value = send;
+    lp.connect(sg);
+    sg.connect(revSend);
+  }
+
+  // Калимба: чистый тон + тихий обертон, мягкая (не щёлкающая) атака и звонкое затухание.
+  function kalimba(name, t, vel) {
+    const f = F[name];
+    const env = ctx.createGain();
+    env.gain.setValueAtTime(0.0001, t);
+    env.gain.linearRampToValueAtTime(vel, t + 0.012);
+    env.gain.exponentialRampToValueAtTime(0.0001, t + 0.9);
     const o = ctx.createOscillator();
     o.type = 'sine';
-    o.frequency.setValueAtTime(f, t);
+    o.frequency.value = f;
     o.connect(env);
     const o2 = ctx.createOscillator();
     o2.type = 'sine';
-    o2.frequency.setValueAtTime(f * 2, t);
+    o2.frequency.value = f * 3;
+    const e2 = ctx.createGain();
+    e2.gain.setValueAtTime(0.0001, t);
+    e2.gain.linearRampToValueAtTime(vel * 0.18, t + 0.01);
+    e2.gain.exponentialRampToValueAtTime(0.0001, t + 0.18);
+    o2.connect(e2);
+    e2.connect(env);
+    voiceOut(env, 0.3);
+    o.start(t); o.stop(t + 1);
+    o2.start(t); o2.stop(t + 0.25);
+  }
+
+  // Тихий бас: синус с мягким вступлением.
+  function bass(name, t, vel, dur) {
+    const env = ctx.createGain();
+    env.gain.setValueAtTime(0.0001, t);
+    env.gain.linearRampToValueAtTime(vel, t + 0.03);
+    env.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    const o = ctx.createOscillator();
+    o.type = 'sine';
+    o.frequency.value = F[name];
+    o.connect(env);
+    voiceOut(env, 0.1);
+    o.start(t); o.stop(t + dur + 0.05);
+  }
+
+  // Напев: мягкий «свисток» — синус + тихая октава, лёгкое вибрато, чуть дыхания.
+  function whistle(name, t, dur, vel) {
+    const f = F[name];
+    const end = t + Math.max(0.12, dur - 0.04);
+    const env = ctx.createGain();
+    env.gain.setValueAtTime(0.0001, t);
+    env.gain.linearRampToValueAtTime(vel, t + 0.05);
+    env.gain.setValueAtTime(vel, end);
+    env.gain.setTargetAtTime(0.0001, end, 0.08);
+    const o = ctx.createOscillator();
+    o.type = 'sine';
+    o.frequency.value = f;
+    o.connect(env);
+    const o2 = ctx.createOscillator();
+    o2.type = 'sine';
+    o2.frequency.value = f * 2;
     const g2 = ctx.createGain();
-    g2.gain.value = 0.08;
+    g2.gain.value = 0.1;
     o2.connect(g2); g2.connect(env);
     const vib = ctx.createOscillator();
-    vib.frequency.value = 4.6;
+    vib.frequency.value = 5.5;
     const vg = ctx.createGain();
     vg.gain.setValueAtTime(0, t);
-    vg.gain.linearRampToValueAtTime(f * 0.005, t + 0.9);
+    vg.gain.linearRampToValueAtTime(f * 0.004, t + 0.25);
     vib.connect(vg); vg.connect(o.frequency); vg.connect(o2.frequency);
-    const br = ctx.createBufferSource();               // дыхание флейтиста
+    const br = ctx.createBufferSource();
     br.buffer = noiseBuf;
     br.loop = true;
     const bf = ctx.createBiquadFilter();
-    bf.type = 'bandpass'; bf.frequency.value = f * 1.5; bf.Q.value = 1.5;
+    bf.type = 'bandpass'; bf.frequency.value = f * 2; bf.Q.value = 2;
     const bg = ctx.createGain();
-    bg.gain.value = 0.05;
+    bg.gain.value = 0.03;
     br.connect(bf); bf.connect(bg); bg.connect(env);
+    voiceOut(env, 0.4);
+    const stopAt = end + 0.6;
     [o, o2, vib, br].forEach(n => { n.start(t); n.stop(stopAt); });
   }
 
   function scheduleMusic() {
-    const now = ctx.currentTime;
-    while (nextNoteTime < now + 0.6) {
-      const ph = PHRASES[phraseIdx];
-      let [name, dur] = ph[noteIdx];
-      if (name && Math.random() < 0.15) {              // лёгкая вариация: соседняя ступень лада
-        const k = SCALE.indexOf(name) + (Math.random() < 0.5 ? -1 : 1);
-        if (k >= 0 && k < SCALE.length) name = SCALE[k];
+    while (nextSlotTime < ctx.currentTime + 0.5) {
+      const t = nextSlotTime;
+      const barI = Math.floor(slot / 6) % BARS.length, pos = slot % 6;
+      const verse = Math.floor(slot / 48) % 2 === 0;   // 8 тактов куплет, 8 тактов проигрыш
+      const bar = BARS[barI];
+      kalimba(bar.arp[ARP[pos]], t, pos === 0 ? 0.1 : 0.065);
+      if (pos === 0) bass(bar.bass, t, 0.16, 1.0);
+      if (pos === 3) bass(bar.bass, t, 0.08, 0.5);
+      const m = melAt[barI][pos];
+      if (m) {
+        if (verse) whistle(m[0], t, m[1] * EIGHTH, 0.09);
+        else if (pos === 0) kalimba(m[0], t, 0.08);    // в проигрыше напев только намёком
       }
-      if (name) flute(name, nextNoteTime, dur, 0.13);
-      nextNoteTime += dur;
-      noteIdx++;
-      if (noteIdx >= ph.length) { noteIdx = 0; phraseIdx = (phraseIdx + 1) % PHRASES.length; }
-    }
-    if (pad && now > nextColorTime) {                  // раз в ~20 сек плавно меняем окраску гула
-      colorIdx = (colorIdx + 1) % PAD_COLOR.length;
-      const f = NOTE[PAD_COLOR[colorIdx]];
-      pad.color.forEach(o => o.frequency.setTargetAtTime(f, now, 2.5));
-      nextColorTime = now + 20;
+      slot = (slot + 1) % (BARS.length * 6 * 2);
+      nextSlotTime += EIGHTH;
     }
   }
 
   function musicStart() {
     ensureMusicBus();
+    if (!melAt) prepSong();
     const t = ctx.currentTime;
     musicGain.gain.cancelScheduledValues(t);
     musicGain.gain.setValueAtTime(Math.max(0.0001, musicGain.gain.value), t);
-    musicGain.gain.linearRampToValueAtTime(CONFIG.musicVolume, t + 3);   // очень плавное вступление
-    if (!pad) pad = startPad(t);
-    nextNoteTime = t + 2.5;
-    nextColorTime = t + 20;
+    musicGain.gain.linearRampToValueAtTime(CONFIG.musicVolume, t + 1.5);
+    slot = 0;
+    nextSlotTime = t + 0.15;
     scheduleMusic();
-    musicTimer = setInterval(scheduleMusic, 200);
+    musicTimer = setInterval(scheduleMusic, 100);
     musicPlaying = true;
   }
 
@@ -437,14 +440,7 @@ const Sfx = (() => {
     const t = ctx.currentTime;
     musicGain.gain.cancelScheduledValues(t);
     musicGain.gain.setValueAtTime(Math.max(0.0001, musicGain.gain.value), t);
-    musicGain.gain.linearRampToValueAtTime(0.0001, t + 1.2);
-    const old = pad;
-    pad = null;
-    if (old) setTimeout(() => {                         // гасим гул после затухания
-      if (musicPlaying && pad === null) return;         // успели снова включить — новый гул уже свой
-      old.nodes.forEach(n => { try { n.stop(); } catch (e) { /* уже остановлен */ } });
-      old.out.disconnect();
-    }, 1400);
+    musicGain.gain.linearRampToValueAtTime(0.0001, t + 0.6);
   }
 
   // Вызывается каждый кадр: want — должна ли играть музыка сейчас.
@@ -1605,7 +1601,7 @@ const Render = (() => {
 // ===================================================================
 
 const CONFIG = {
-  version: '13',                     // при выкладке меняй здесь, в version.txt и в ?v= в index.html
+  version: '14',                     // при выкладке меняй здесь, в version.txt и в ?v= в index.html
   // --- выпечка ---
   bakeTime: 25,                      // сек от прилипания до готовности (20–30)
   stageStarts: [0, 0.25, 0.5, 1.0],  // доли bakeTime: старт стадий 1, 2, 3 и 4 (готово)
@@ -1640,7 +1636,7 @@ const CONFIG = {
     bread_burnt: 'bread_burnt.png'
   },
   volume: 0.6,
-  musicVolume: 0.5,                  // громкость фоновой музыки (0 — выключить)
+  musicVolume: 0.65,                 // громкость фоновой музыки (0 — выключить)
 
   // --- хранилище (localStorage, с try/catch) ---
   recordKey: 'tamdyr.record',
