@@ -36,7 +36,7 @@ const Render = (() => {
         hint: { x: 172, y: 746, w: 176, lh: 14 },
         logo: { x: 362, y: 690, w: 106, h: 98 },
         btn: { w: 250, h: 64, y0: 400, step: 100 },
-        menu: { y0: 370, step: 84 },   // 4 кнопки меню: не заходят на логотип
+        menu: { y0: 350, step: 72 },   // 5 кнопок меню: не заходят на логотип
         titleDY: -170
       };
     }
@@ -56,7 +56,7 @@ const Render = (() => {
       hint: { x: 20, y: 330, w: 150, lh: 15 },
       logo: { x: 20, y: 396, w: 112, h: 72 },
       btn: { w: 240, h: 52, y0: 220, step: 68 },
-      menu: { y0: 200, step: 64 },
+      menu: { y0: 176, step: 58 },
       titleDY: -110
     };
   }
@@ -1042,7 +1042,8 @@ const Render = (() => {
         at('start', L.menu.y0);
         at('record', L.menu.y0 + L.menu.step);
         at('sound', L.menu.y0 + 2 * L.menu.step);
-        at('lang', L.menu.y0 + 3 * L.menu.step);
+        at('music', L.menu.y0 + 3 * L.menu.step);
+        at('lang', L.menu.y0 + 4 * L.menu.step);
         break;
       case 'paused':
         at('resume', b.y0);
@@ -1064,6 +1065,7 @@ const Render = (() => {
     switch (id) {
       case 'record': return G.showRecord ? [Lang.t('recordValue', G.record), Lang.t('back')] : [Lang.t('record'), ''];
       case 'sound': return [Lang.t(Sfx.isOn() ? 'soundOn' : 'soundOff'), ''];
+      case 'music': return [Lang.t(Sfx.isMusicOn() ? 'musicOn' : 'musicOff'), ''];
       default: return [Lang.t(id), ''];   // start, lang, resume, restart, menu
     }
   }

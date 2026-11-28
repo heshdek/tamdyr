@@ -10,6 +10,7 @@ const Sfx = (() => {
 
   function load() {
     try { on = localStorage.getItem(CONFIG.soundKey) !== 'off'; } catch (e) { on = true; }
+    try { musicOn = localStorage.getItem(CONFIG.musicKey) !== 'off'; } catch (e) { musicOn = true; }
   }
 
   function save() {
@@ -136,10 +137,141 @@ const Sfx = (() => {
     note(t + 0.2, 311, 0.09, 0.4, { type: 'triangle', attack: 0.02, f2: 294 });
   }
 
+  // ================== МУЗЫКА: тихий светлый вальс-шкатулка ==================
+  // Учтены пожелания: не громко, не грустно, без ударных, без шума и без длинных тянущихся
+  // тонов (они могут «жужжать»). Только короткие мягкие ноты маримбы + лёгкое эхо (задержка, без шума).
+  let musicOn = true, musicPlaying = false, musicTimer = null, musicBus = null;
+  let mSlot = 0, mNext = 0;
+  const NF = {
+    'Bb2': 116.54, C3: 130.81, D3: 146.83, F3: 174.61, G3: 196.0, A3: 220.0, 'Bb3': 233.08,
+    C4: 261.63, D4: 293.66, E4: 329.63, F4: 349.23, G4: 392.0, A4: 440.0, 'Bb4': 466.16,
+    C5: 523.25, D5: 587.33, E5: 659.25
+  };
+  // 16 тактов 3/4: бас, аккорд (две ноты на 2-ю и 3-ю долю), мелодия [нота|null, доли]
+  const WALTZ = [
+    ['F3', ['A3', 'C4'], [['A4', 1], ['C5', 1], ['A4', 1]]],
+    ['C3', ['G3', 'E4'], [['G4', 2], ['E4', 1]]],
+    ['D3', ['F3', 'A3'], [['F4', 1], ['A4', 1], ['D5', 1]]],
+    ['C3', ['G3', 'E4'], [['C5', 3]]],
+    ['Bb2', ['D3', 'F3'], [['D5', 1], ['C5', 1], ['Bb4', 1]]],
+    ['F3', ['A3', 'C4'], [['A4', 2], ['F4', 1]]],
+    ['C3', ['G3', 'E4'], [['G4', 1], ['A4', 1], ['G4', 1]]],
+    ['F3', ['A3', 'C4'], [['F4', 3]]],
+    ['F3', ['A3', 'C4'], [['C5', 1], ['D5', 1], ['C5', 1]]],
+    ['C3', ['G3', 'E4'], [['G4', 1], ['C5', 1], ['E5', 1]]],
+    ['D3', ['F3', 'A3'], [['D5', 2], ['A4', 1]]],
+    ['Bb2', ['D3', 'F3'], [['Bb4', 1], ['C5', 1], ['D5', 1]]],
+    ['F3', ['A3', 'C4'], [['C5', 2], ['A4', 1]]],
+    ['D3', ['F3', 'A3'], [['F4', 1], ['A4', 1], ['D5', 1]]],
+    ['C3', ['G3', 'E4'], [['C5', 1], ['Bb4', 1], ['G4', 1]]],
+    ['F3', ['A3', 'C4'], [['F4', 2], [null, 1]]]
+  ];
+  const BEAT = 0.56;   // спокойный вальс
+
+  function musicNote(t, f, gain, dur) {
+    const osc = ctx.createOscillator();
+    osc.type = 'sine';
+    osc.frequency.value = f;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(gain, t + 0.015);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    osc.connect(g);
+    g.connect(musicBus);
+    osc.start(t);
+    osc.stop(t + dur + 0.05);
+    const o2 = ctx.createOscillator();     // тихая октава — «деревянный» оттенок маримбы
+    o2.type = 'sine';
+    o2.frequency.value = f * 2;
+    const g2 = ctx.createGain();
+    g2.gain.setValueAtTime(0.0001, t);
+    g2.gain.linearRampToValueAtTime(gain * 0.15, t + 0.01);
+    g2.gain.exponentialRampToValueAtTime(0.0001, t + dur * 0.35);
+    o2.connect(g2);
+    g2.connect(musicBus);
+    o2.start(t);
+    o2.stop(t + dur * 0.35 + 0.05);
+  }
+
+  function ensureMusicBus() {
+    if (musicBus) return;
+    musicBus = ctx.createGain();
+    musicBus.gain.value = 0.0001;
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = 2200;
+    musicBus.connect(lp);
+    lp.connect(master);
+    const dl = ctx.createDelay(1);           // лёгкое эхо — без шумового «зала»
+    dl.delayTime.value = 0.28;
+    const fb = ctx.createGain();
+    fb.gain.value = 0.22;
+    const wet = ctx.createGain();
+    wet.gain.value = 0.25;
+    lp.connect(dl); dl.connect(fb); fb.connect(dl); dl.connect(wet); wet.connect(master);
+  }
+
+  function scheduleMusic() {
+    while (mNext < ctx.currentTime + 0.4) {
+      const bar = WALTZ[Math.floor(mSlot / 3) % WALTZ.length], beat = mSlot % 3, t = mNext;
+      if (beat === 0) musicNote(t, NF[bar[0]], 0.09, 0.6);                       // бас
+      else bar[1].forEach(n => musicNote(t, NF[n], 0.035, 0.35));                 // аккорд
+      let pos = 0;
+      for (const [n, d] of bar[2]) {                                              // мелодия
+        if (pos === beat && n) musicNote(t, NF[n], 0.075, Math.min(1.2, d * BEAT + 0.3));
+        pos += d;
+      }
+      mSlot = (mSlot + 1) % (WALTZ.length * 3);
+      mNext += BEAT;
+    }
+  }
+
+  function musicStart() {
+    ensureMusicBus();
+    const t = ctx.currentTime;
+    musicBus.gain.cancelScheduledValues(t);
+    musicBus.gain.setValueAtTime(Math.max(0.0001, musicBus.gain.value), t);
+    musicBus.gain.linearRampToValueAtTime(CONFIG.musicVolume, t + 2);
+    mNext = t + 0.2;
+    scheduleMusic();
+    musicTimer = setInterval(scheduleMusic, 100);
+    musicPlaying = true;
+  }
+
+  function musicStop() {
+    if (!musicPlaying) return;
+    clearInterval(musicTimer);
+    musicTimer = null;
+    musicPlaying = false;
+    const t = ctx.currentTime;
+    musicBus.gain.cancelScheduledValues(t);
+    musicBus.gain.setValueAtTime(Math.max(0.0001, musicBus.gain.value), t);
+    musicBus.gain.linearRampToValueAtTime(0.0001, t + 0.5);
+  }
+
+  // Каждый кадр из игры: можно ли сейчас играть музыку (не пауза, вкладка видна).
+  function music(want) {
+    const can = want && on && musicOn && ctx && ctx.state === 'running';
+    if (can && !musicPlaying) musicStart();
+    else if (!can && musicPlaying) musicStop();
+  }
+
+  function toggleMusic() {
+    musicOn = !musicOn;
+    try { localStorage.setItem(CONFIG.musicKey, musicOn ? 'on' : 'off'); } catch (e) { /* не сохранится — не страшно */ }
+    if (musicOn) unlock();
+    return musicOn;
+  }
+
+  function isMusicOn() {
+    return musicOn;
+  }
+
   function toggle() {
     on = !on;
     save();
     if (on) unlock();
+    else musicStop();
     return on;
   }
 
@@ -147,5 +279,5 @@ const Sfx = (() => {
     return on;
   }
 
-  return { load, unlock, toggle, isOn, slap, click, take, flip, good, fail, newOrder, urgent };
+  return { load, unlock, toggle, isOn, slap, click, take, flip, good, fail, newOrder, urgent, music, toggleMusic, isMusicOn, musicPlaying: () => musicPlaying };
 })();
