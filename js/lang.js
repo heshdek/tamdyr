@@ -25,7 +25,7 @@ const Lang = (() => {
       hint: 'Hamyra basyň — tamdyra ýapyň. Sary çarçuwa — çörek taýýar, almak üçin basyň.',
       notReady: s => 'Entek bişmedi · ýene ' + s + ' s',
       raw: 'Çig çörek',
-      burnt: 'Köýdi!',
+      burnt: 'Ýandy!',
       orderLost: 'Sargyt gijä galdy!',
       full: 'Tamdyr doly'
     },
