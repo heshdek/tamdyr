@@ -1,0 +1,765 @@
+// render.js — отрисовка Canvas 2D. Игровой логики здесь нет.
+// Рисует всё кодом; если в assets/ есть PNG и CONFIG.loadPngs = true, берёт картинки оттуда.
+const Render = (() => {
+  const TAU = Math.PI * 2;
+  const HINT = 'Тап по тесту — шлёпнуть. Готовый чурек: тап — перевернуть, ещё тап — снять.';
+  const sprites = {};
+  let cv = null;
+  let g = null;
+  let L = null;
+  let dpr = 1;
+  let scale = 1;
+  let ox = 0;
+  let oy = 0;
+
+  // Разметка в «логических» координатах (480x800 портрет, 800x480 альбом).
+  // Canvas масштабируется под экран, поэтому всё одинаково на телефоне и на ПК.
+  function makeLayout(portrait) {
+    if (portrait) {
+      return {
+        portrait: true, W: 480, H: 800, breadR: 44,
+        hud: { h: 96 },
+        score: { x: 16, y: 40 },
+        streak: { x: 16, y: 72 },
+        hearts: { x: 262, y: 66, gap: 30, r: 11 },
+        sound: { x: 336, y: 12, w: 44, h: 44 },
+        pause: { x: 392, y: 12, w: 44, h: 44 },
+        orders: [0, 1, 2, 3].map(i => ({ x: 16 + i * 116, y: 108, w: 104, h: 84 })),
+        tam: { cx: 240, mouthY: 300, bottomY: 606, rx: 168, ry: 40 },
+        slots: [[120, 384], [240, 384], [360, 384], [120, 504], [240, 504], [360, 504]],
+        wallY: 300, groundY: 640,
+        dough: { x: 110, y: 712, r: 48 },
+        hint: { x: 172, y: 746, w: 176, lh: 14 },
+        logo: { x: 362, y: 690, w: 106, h: 98 },
+        btn: { w: 250, h: 64, y0: 400, step: 100 },
+        titleDY: -170
+      };
+    }
+    return {
+      portrait: false, W: 800, H: 480, breadR: 38,
+      hud: { h: 64 },
+      score: { x: 16, y: 42 },
+      streak: { x: 210, y: 42 },
+      hearts: { x: 420, y: 34, gap: 28, r: 10 },
+      sound: { x: 698, y: 10, w: 40, h: 40 },
+      pause: { x: 748, y: 10, w: 40, h: 40 },
+      orders: [0, 1, 2, 3].map(i => ({ x: 648, y: 76 + i * 96, w: 136, h: 86 })),
+      tam: { cx: 330, mouthY: 146, bottomY: 416, rx: 150, ry: 32 },
+      slots: [[250, 240], [330, 240], [410, 240], [250, 340], [330, 340], [410, 340]],
+      wallY: 170, groundY: 416,
+      dough: { x: 96, y: 230, r: 44 },
+      hint: { x: 20, y: 330, w: 150, lh: 15 },
+      logo: { x: 20, y: 396, w: 112, h: 72 },
+      btn: { w: 240, h: 52, y0: 220, step: 68 },
+      titleDY: -110
+    };
+  }
+
+  function fit() {
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    L = makeLayout(h >= w);
+    scale = Math.min(w / L.W, h / L.H);
+    ox = (w - L.W * scale) / 2;
+    oy = (h - L.H * scale) / 2;
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    cv.width = Math.round(w * dpr);
+    cv.height = Math.round(h * dpr);
+  }
+
+  function toDesign(cx, cy) {
+    return { x: (cx - ox) / scale, y: (cy - oy) / scale };
+  }
+
+  function toClient(x, y) {
+    return { x: ox + x * scale, y: oy + y * scale };
+  }
+
+  function layout() {
+    return L;
+  }
+
+  // Грузит PNG. Не нашлись — не страшно, на месте будет рисунок кодом.
+  // Игра стартует, когда всё загрузилось (или через 4 сек).
+  function loadSprites() {
+    if (!CONFIG.loadPngs) return Promise.resolve();
+    const jobs = Object.keys(CONFIG.assets).map(key => new Promise(res => {
+      const img = new Image();
+      img.onload = () => { sprites[key] = img; res(); };
+      img.onerror = () => res();
+      img.src = CONFIG.assetPath + CONFIG.assets[key];
+    }));
+    return Promise.race([Promise.all(jobs), new Promise(res => setTimeout(res, 4000))]);
+  }
+
+  let readyPromise = Promise.resolve();
+
+  function setup(canvas) {
+    cv = canvas;
+    g = cv.getContext('2d');
+    fit();
+    window.addEventListener('resize', fit);
+    readyPromise = loadSprites();
+  }
+
+  function whenReady() {
+    return readyPromise;
+  }
+
+  // ---------- мелкие помощники ----------
+
+  function rr(x, y, w, h, r) {
+    g.beginPath();
+    g.moveTo(x + r, y);
+    g.arcTo(x + w, y, x + w, y + h, r);
+    g.arcTo(x + w, y + h, x, y + h, r);
+    g.arcTo(x, y + h, x, y, r);
+    g.arcTo(x, y, x + w, y, r);
+    g.closePath();
+  }
+
+  function text(s, x, y, font, color, shadow) {
+    g.font = font;
+    g.fillStyle = color;
+    g.textAlign = 'center';
+    g.textBaseline = 'alphabetic';
+    if (shadow) {
+      g.shadowColor = 'rgba(0,0,0,0.6)';
+      g.shadowBlur = 8;
+    }
+    g.fillText(s, x, y);
+    g.shadowBlur = 0;
+  }
+
+  function wrap(s, maxW) {
+    const out = [];
+    let cur = '';
+    for (const w of s.split(' ')) {
+      const t = cur ? cur + ' ' + w : w;
+      if (g.measureText(t).width > maxW && cur) {
+        out.push(cur);
+        cur = w;
+      } else {
+        cur = t;
+      }
+    }
+    if (cur) out.push(cur);
+    return out;
+  }
+
+  function heart(x, y, s, filled) {
+    g.beginPath();
+    g.moveTo(x, y + s * 0.9);
+    g.bezierCurveTo(x - s * 1.3, y + s * 0.2, x - s * 0.9, y - s * 0.9, x, y - s * 0.35);
+    g.bezierCurveTo(x + s * 0.9, y - s * 0.9, x + s * 1.3, y + s * 0.2, x, y + s * 0.9);
+    g.closePath();
+    if (filled) {
+      g.fillStyle = '#e8553a';
+      g.fill();
+    } else {
+      g.strokeStyle = 'rgba(255,200,160,0.5)';
+      g.lineWidth = 2;
+      g.stroke();
+    }
+  }
+
+  // Псевдослучайное число по seed — чтобы пятна и горошины не прыгали кадр к кадру.
+  function rnd(seed, i) {
+    const v = Math.sin(seed * 127.1 + i * 311.7) * 43758.5453;
+    return v - Math.floor(v);
+  }
+
+  // ---------- фон и тамдыр ----------
+
+  function drawBackground() {
+    const bgImg = sprites[L.portrait ? 'background_portrait' : 'background_landscape'];
+    if (bgImg) {
+      g.drawImage(bgImg, 0, 0, L.W, L.H);
+      return;
+    }
+    const W = L.W, H = L.H, wy = L.wallY, gy = L.groundY;
+
+    // небо на закате
+    const sky = g.createLinearGradient(0, 0, 0, H);
+    sky.addColorStop(0, '#4b3050');
+    sky.addColorStop(0.35, '#b96a4a');
+    sky.addColorStop(0.7, '#f0b070');
+    sky.addColorStop(1, '#a86a3a');
+    g.fillStyle = sky;
+    g.fillRect(0, 0, W, H);
+
+    // дувал — глиняная стена с кладкой
+    const wall = g.createLinearGradient(0, wy, 0, gy);
+    wall.addColorStop(0, '#d49a6a');
+    wall.addColorStop(1, '#a86a40');
+    g.fillStyle = wall;
+    g.fillRect(0, wy, W, gy - wy);
+    g.strokeStyle = 'rgba(90,45,20,0.18)';
+    g.lineWidth = 1.5;
+    for (let row = 0, y = wy; y < gy; row++, y += 22) {
+      g.beginPath();
+      g.moveTo(0, y);
+      g.lineTo(W, y);
+      g.stroke();
+      for (let x = (row % 2) * 30; x < W; x += 60) {
+        g.beginPath();
+        g.moveTo(x, y);
+        g.lineTo(x, y + 22);
+        g.stroke();
+      }
+    }
+
+    // тень от навеса на верхней части дувала
+    const shade = g.createLinearGradient(0, wy, 0, wy + 90);
+    shade.addColorStop(0, 'rgba(40,18,8,0.45)');
+    shade.addColorStop(1, 'rgba(40,18,8,0)');
+    g.fillStyle = shade;
+    g.fillRect(0, wy, W, 90);
+
+    // земля двора
+    const ground = g.createLinearGradient(0, gy, 0, H);
+    ground.addColorStop(0, '#c9915c');
+    ground.addColorStop(1, '#8e5f34');
+    g.fillStyle = ground;
+    g.fillRect(0, gy, W, H - gy);
+
+    // вечерняя виньетка
+    const vig = g.createRadialGradient(W / 2, H * 0.45, Math.min(W, H) * 0.35, W / 2, H * 0.45, Math.max(W, H) * 0.75);
+    vig.addColorStop(0, 'rgba(0,0,0,0)');
+    vig.addColorStop(1, 'rgba(20,8,0,0.45)');
+    g.fillStyle = vig;
+    g.fillRect(0, 0, W, H);
+  }
+
+  // Угли в горловине: жар и мерцание рисуются кодом, чтобы они «жили».
+  function drawCoals(G, cx, cy, irx, iry) {
+    const t = G.clock;
+    const flick = 0.85 + 0.15 * Math.sin(t * 9) + 0.05 * Math.sin(t * 23);
+    g.save();
+    g.beginPath();
+    g.ellipse(cx, cy, irx, iry, 0, 0, TAU);
+    g.clip();
+    const glow = g.createRadialGradient(cx, cy, 4, cx, cy, irx * 1.1);
+    glow.addColorStop(0, 'rgba(255,200,90,' + (0.9 * flick) + ')');
+    glow.addColorStop(0.35, 'rgba(255,120,30,' + (0.55 * flick) + ')');
+    glow.addColorStop(1, 'rgba(255,80,0,0)');
+    g.fillStyle = glow;
+    g.fillRect(cx - irx, cy - iry, irx * 2, iry * 2);
+    for (let i = 0; i < 14; i++) {
+      const second = i > 6;
+      const u = -0.85 + (i % 7) * 0.28 + (second ? 0.14 : 0);
+      const x = cx + u * irx * 0.9;
+      const y = cy + (second ? 0.35 : -0.15) * iry * 0.9 + Math.sin(i * 2.3 + t * 3) * 1.5;
+      const r = irx * (0.05 + 0.02 * (i % 3));
+      const pulse = 0.6 + 0.4 * Math.sin(t * 2.2 + i * 1.7);
+      g.globalAlpha = 0.9;                       // зола
+      g.fillStyle = '#3a1c10';
+      g.beginPath(); g.ellipse(x, y, r * 1.15, r * 0.7, 0, 0, TAU); g.fill();
+      g.globalAlpha = (0.6 + 0.4 * pulse) * flick; // раскалённое ядро
+      g.fillStyle = i % 2 ? '#ff6a14' : '#ffb13a';
+      g.beginPath(); g.ellipse(x, y, r * 0.85, r * 0.5, 0, 0, TAU); g.fill();
+      g.globalAlpha = 0.5 * pulse * flick;       // белый жар
+      g.fillStyle = '#fff0b0';
+      g.beginPath(); g.ellipse(x - r * 0.1, y - r * 0.1, r * 0.4, r * 0.22, 0, 0, TAU); g.fill();
+    }
+    g.globalAlpha = 1;
+    g.restore();
+
+    // отсвет жара на кромке тамдыра
+    g.save();
+    g.globalCompositeOperation = 'lighter';
+    const rim = g.createRadialGradient(cx, cy, irx * 0.7, cx, cy, irx * 1.35);
+    rim.addColorStop(0, 'rgba(255,120,40,' + (0.22 * flick) + ')');
+    rim.addColorStop(1, 'rgba(255,90,20,0)');
+    g.fillStyle = rim;
+    g.beginPath();
+    g.ellipse(cx, cy, irx * 1.35, iry * 1.9, 0, 0, TAU);
+    g.fill();
+    g.restore();
+  }
+
+  function drawTamdyr(G) {
+    const T = L.tam, cx = T.cx, my = T.mouthY, by = T.bottomY, rx = T.rx, ry = T.ry;
+    const t = G.clock;
+
+    // тень на земле
+    g.fillStyle = 'rgba(60,30,12,0.35)';
+    g.beginPath();
+    g.ellipse(cx, by + 6, rx * 1.02, ry * 0.7, 0, 0, TAU);
+    g.fill();
+
+    if (sprites.tamdyr) {
+      // спрайт 800x840: горловина в (400,130), внешний rx 357, внутренний край на 38/17 меньше
+      const s = (2 * rx * 1.12) / 800;
+      g.drawImage(sprites.tamdyr, cx - 400 * s, my - 130 * s, 800 * s, 840 * s);
+      drawCoals(G, cx, my + 4 * s, (357 - 38) * s, (82 - 17) * s);
+      return;
+    }
+
+    // корпус — глиняная бочка
+    g.beginPath();
+    g.moveTo(cx - rx, my);
+    g.bezierCurveTo(cx - rx - 14, my + (by - my) * 0.5, cx - rx * 0.92, by - 6, cx - rx * 0.72, by);
+    g.lineTo(cx + rx * 0.72, by);
+    g.bezierCurveTo(cx + rx * 0.92, by - 6, cx + rx + 14, my + (by - my) * 0.5, cx + rx, my);
+    g.closePath();
+    const body = g.createLinearGradient(cx - rx, 0, cx + rx, 0);
+    body.addColorStop(0, '#4a2513');
+    body.addColorStop(0.25, '#9a5530');
+    body.addColorStop(0.5, '#c47a45');
+    body.addColorStop(0.75, '#9a5530');
+    body.addColorStop(1, '#4a2513');
+    g.fillStyle = body;
+    g.fill();
+
+    // обручи из глины
+    g.strokeStyle = 'rgba(60,28,12,0.45)';
+    g.lineWidth = 3;
+    for (const f of [0.42, 0.66, 0.86]) {
+      g.beginPath();
+      g.ellipse(cx, my + (by - my) * f, rx * 0.98, 10, 0, 0, Math.PI);
+      g.stroke();
+    }
+
+    // трещины в стенках
+    const cracks = [
+      [[-0.6, 0.25], [-0.5, 0.38], [-0.56, 0.46], [-0.44, 0.56]],
+      [[0.3, 0.3], [0.36, 0.42], [0.28, 0.5], [0.34, 0.6], [0.3, 0.7]],
+      [[0.7, 0.6], [0.62, 0.7], [0.66, 0.8]],
+      [[-0.2, 0.7], [-0.26, 0.8], [-0.2, 0.9]]
+    ];
+    g.strokeStyle = 'rgba(30,14,6,0.55)';
+    g.lineWidth = 2;
+    for (const c of cracks) {
+      g.beginPath();
+      c.forEach(([u, v], i) => {
+        const x = cx + u * rx * 0.9;
+        const y = my + v * (by - my);
+        if (i === 0) g.moveTo(x, y); else g.lineTo(x, y);
+      });
+      g.stroke();
+    }
+
+    // горловина: тёмный обод и жар внутри
+    g.fillStyle = '#6e3b1e';
+    g.beginPath();
+    g.ellipse(cx, my, rx, ry, 0, 0, TAU);
+    g.fill();
+    g.fillStyle = '#2a1409';
+    g.beginPath();
+    g.ellipse(cx, my + 4, rx - 14, ry - 8, 0, 0, TAU);
+    g.fill();
+
+    drawCoals(G, cx, my + 4, rx - 14, ry - 8);
+
+    g.strokeStyle = '#a8643a';
+    g.lineWidth = 4;
+    g.beginPath();
+    g.ellipse(cx, my, rx, ry, 0, 0, TAU);
+    g.stroke();
+  }
+
+  // ---------- чурек ----------
+
+  // Рисует чурек в точке (0,0). stage 1–4, burnt — сгоревший.
+  function drawBread(r, stage, flipped, burnt, seed) {
+    const img = sprites[burnt ? 'bread_burnt' : 'bread_stage' + stage];
+    g.save();
+    if (flipped) g.scale(-1, 1); // вторая сторона: зеркалим
+    if (img) {
+      const s = (r * 2) / 0.88;   // в PNG чурек занимает 88% картинки, остальное — тень
+      g.drawImage(img, -s / 2, -s / 2, s, s);
+      g.restore();
+      return;
+    }
+
+    const pal = burnt
+      ? { c0: '#3a2212', c1: '#1b0f07', dot: '#120903', spot: '#000' }
+      : stage === 1 ? { c0: '#fbf3dc', c1: '#e6d6ad', dot: '#d7c191', spot: '#ffffff' }
+      : stage === 2 ? { c0: '#f6e3b0', c1: '#dcc07e', dot: '#c59d52', spot: '#fff8e6' }
+      : stage === 3 ? { c0: '#f0c060', c1: '#c98a2e', dot: '#a86a20', spot: '#ffe9a8' }
+      : { c0: '#c98241', c1: '#7d4319', dot: '#5a2d10', spot: '#8a4b1c' };
+
+    const gr = g.createRadialGradient(-r * 0.2, -r * 0.2, r * 0.1, 0, 0, r);
+    gr.addColorStop(0, pal.c0);
+    gr.addColorStop(1, pal.c1);
+    g.fillStyle = gr;
+    g.beginPath();
+    g.arc(0, 0, r, 0, TAU);
+    g.fill();
+
+    // приподнятые края (стадия 3 и дальше)
+    if (stage >= 3 || burnt) {
+      g.strokeStyle = pal.c1;
+      g.lineWidth = r * 0.14;
+      g.beginPath();
+      g.arc(0, 0, r * 0.93, 0, TAU);
+      g.stroke();
+    }
+
+    // пузыри и светлые пятна (стадия 2 и дальше)
+    if (stage >= 2 && !burnt) {
+      const n = stage === 2 ? 10 : 14;
+      for (let i = 0; i < n; i++) {
+        const a = rnd(seed, i) * TAU;
+        const d = Math.sqrt(rnd(seed, i + 50)) * r * 0.8;
+        g.fillStyle = pal.spot;
+        g.globalAlpha = 0.35 + 0.4 * rnd(seed, i + 99);
+        g.beginPath();
+        g.arc(Math.cos(a) * d, Math.sin(a) * d, r * (0.03 + 0.05 * rnd(seed, i + 7)), 0, TAU);
+        g.fill();
+      }
+      g.globalAlpha = 1;
+    }
+
+    // коричневые пятна (готово)
+    if (stage === 4 && !burnt) {
+      for (let i = 0; i < 8; i++) {
+        const a = rnd(seed, i + 200) * TAU;
+        const d = Math.sqrt(rnd(seed, i + 260)) * r * 0.75;
+        g.fillStyle = 'rgba(70,30,8,0.45)';
+        g.beginPath();
+        g.ellipse(Math.cos(a) * d, Math.sin(a) * d, r * 0.14, r * 0.09, a, 0, TAU);
+        g.fill();
+      }
+    }
+
+    // горошины goçak по кругу
+    g.fillStyle = pal.dot;
+    for (let i = 0; i < 12; i++) {
+      const a = (i / 12) * TAU;
+      g.beginPath();
+      g.arc(Math.cos(a) * r * 0.7, Math.sin(a) * r * 0.7, r * 0.055, 0, TAU);
+      g.fill();
+    }
+    g.restore();
+  }
+
+  function drawBreads(G) {
+    for (let i = 0; i < G.breads.length; i++) {
+      const b = G.breads[i];
+      if (!b) continue;
+      const p = L.slots[i];
+      // появление: шлепок — чуть сплющен и крупнее, потом становится нормальным
+      const k = b.age < 0.18 ? 1.25 - 0.25 * (b.age / 0.18) : 1;
+      g.save();
+      g.translate(p[0], p[1]);
+      g.scale(k, 2 - k);
+      drawBread(L.breadR, b.stage, b.flipped, b.burnt, b.seed);
+      g.restore();
+
+      // подсветка: чурек готов, его можно перевернуть или снять
+      if (b.stage === 4 && !b.burnt) {
+        g.strokeStyle = 'rgba(255,220,120,' + (0.4 + 0.3 * Math.sin(G.clock * 6)) + ')';
+        g.lineWidth = 3;
+        g.beginPath();
+        g.arc(p[0], p[1], L.breadR + 5, 0, TAU);
+        g.stroke();
+      }
+    }
+  }
+
+  // ---------- тесто, HUD, заказы ----------
+
+  function drawDough(G) {
+    const d = L.dough;
+    const pulse = G.doughPulse || 0;
+    // доска под тестом
+    g.fillStyle = '#6b3f1f';
+    g.beginPath();
+    g.ellipse(d.x, d.y + d.r * 0.9, d.r * 1.2, d.r * 0.28, 0, 0, TAU);
+    g.fill();
+
+    if (sprites.dough) {
+      const s = (d.r * 2) / 0.84;   // в PNG тесто занимает 84% картинки
+      g.save();
+      g.translate(d.x, d.y + d.r * 0.1);
+      g.scale(1 + pulse * 0.12, 1 - pulse * 0.12);
+      g.drawImage(sprites.dough, -s / 2, -s / 2, s, s);
+      g.restore();
+    } else {
+      g.save();
+      g.translate(d.x, d.y);
+      g.scale(1 + pulse * 0.12, 1 - pulse * 0.12);
+      const gr = g.createRadialGradient(-d.r * 0.3, -d.r * 0.35, d.r * 0.1, 0, 0, d.r);
+      gr.addColorStop(0, '#fffaf0');
+      gr.addColorStop(0.7, '#eadcb8');
+      gr.addColorStop(1, '#c9b385');
+      g.fillStyle = gr;
+      g.beginPath();
+      g.arc(0, 0, d.r, 0, TAU);
+      g.fill();
+      g.fillStyle = 'rgba(255,255,255,0.6)';
+      g.beginPath();
+      g.ellipse(-d.r * 0.3, -d.r * 0.35, d.r * 0.22, d.r * 0.12, -0.5, 0, TAU);
+      g.fill();
+      g.restore();
+    }
+    text('Hamyr', d.x, d.y + d.r + 22, 'bold 14px system-ui, sans-serif', '#4a2a12');
+  }
+
+  function drawIcons(G) {
+    const s = L.sound, p = L.pause;
+    const cx = s.x + s.w / 2, cy = s.y + s.h / 2;
+    rr(s.x, s.y, s.w, s.h, 10);
+    g.fillStyle = 'rgba(60,30,14,0.7)';
+    g.fill();
+    g.fillStyle = '#ffe2a8';
+    g.beginPath();
+    g.moveTo(cx - 12, cy - 4);
+    g.lineTo(cx - 6, cy - 4);
+    g.lineTo(cx + 2, cy - 10);
+    g.lineTo(cx + 2, cy + 10);
+    g.lineTo(cx - 6, cy + 4);
+    g.lineTo(cx - 12, cy + 4);
+    g.closePath();
+    g.fill();
+    g.strokeStyle = '#ffe2a8';
+    g.lineWidth = 2.5;
+    g.beginPath();
+    if (Sfx.isOn()) {
+      [8, 14].forEach(r => {
+        g.moveTo(cx + 2 + r * Math.cos(-0.9), cy + r * Math.sin(-0.9));
+        g.arc(cx + 2, cy, r, -0.9, 0.9);
+      });
+    } else {
+      g.moveTo(cx + 6, cy - 6);
+      g.lineTo(cx + 16, cy + 6);
+      g.moveTo(cx + 16, cy - 6);
+      g.lineTo(cx + 6, cy + 6);
+    }
+    g.stroke();
+
+    rr(p.x, p.y, p.w, p.h, 10);
+    g.fillStyle = 'rgba(60,30,14,0.7)';
+    g.fill();
+    g.fillStyle = '#ffe2a8';
+    g.fillRect(p.x + p.w / 2 - 8, p.y + 11, 5, 22);
+    g.fillRect(p.x + p.w / 2 + 3, p.y + 11, 5, 22);
+  }
+
+  function drawHUD(G) {
+    const H = L.hud.h;
+    const grd = g.createLinearGradient(0, 0, 0, H);
+    grd.addColorStop(0, 'rgba(34,18,8,0.88)');
+    grd.addColorStop(1, 'rgba(34,18,8,0.6)');
+    g.fillStyle = grd;
+    g.fillRect(0, 0, L.W, H);
+    g.fillStyle = 'rgba(255,200,120,0.6)';
+    g.fillRect(0, H - 2, L.W, 2);
+
+    g.textAlign = 'left';
+    g.textBaseline = 'alphabetic';
+    g.font = 'bold 26px system-ui, sans-serif';
+    g.fillStyle = '#ffe2a8';
+    g.fillText('Ball: ' + G.score, L.score.x, L.score.y);
+    g.font = '16px system-ui, sans-serif';
+    g.fillStyle = '#f3c98a';
+    g.fillText('Seriýa: ' + G.streak, L.streak.x, L.streak.y);
+
+    const hr = L.hearts;
+    for (let i = 0; i < CONFIG.maxMistakes; i++) {
+      heart(hr.x + i * hr.gap, hr.y, hr.r, i < CONFIG.maxMistakes - G.mistakes);
+    }
+    drawIcons(G);
+  }
+
+  function drawOrders(G) {
+    L.orders.forEach((c, i) => {
+      const o = G.orders[i];
+      rr(c.x, c.y, c.w, c.h, 10);
+      g.fillStyle = o ? 'rgba(255,240,210,0.96)' : 'rgba(30,16,8,0.35)';
+      g.fill();
+      g.lineWidth = 2;
+      g.strokeStyle = o ? '#7a4a1e' : 'rgba(255,220,160,0.35)';
+      g.stroke();
+      if (!o) return;
+
+      g.font = 'bold 12px system-ui, sans-serif';
+      g.fillStyle = '#5a3414';
+      g.textAlign = 'left';
+      g.textBaseline = 'alphabetic';
+      g.fillText('Sargyt', c.x + 10, c.y + 18);
+
+      // картинка заказанного чурека (стадия 4)
+      g.save();
+      g.translate(c.x + c.w / 2, c.y + 44);
+      drawBread(19, 4, false, false, 7 + i);
+      g.restore();
+
+      // полоска времени до пропажи заказа
+      const left = Math.max(0, Math.min(1, 1 - (G.time - o.born) / CONFIG.orderTimeout));
+      rr(c.x + 10, c.y + c.h - 16, c.w - 20, 8, 4);
+      g.fillStyle = 'rgba(90,50,20,0.25)';
+      g.fill();
+      if (left > 0.01) {
+        g.fillStyle = left > 0.3 ? '#6fae4a' : '#d4502f';
+        rr(c.x + 10, c.y + c.h - 16, (c.w - 20) * left, 8, 4);
+        g.fill();
+      }
+    });
+  }
+
+  function drawHint() {
+    const h = L.hint;
+    g.font = '11px system-ui, sans-serif';
+    g.textAlign = 'left';
+    g.textBaseline = 'alphabetic';
+    g.shadowColor = 'rgba(0,0,0,0.6)';
+    g.shadowBlur = 3;
+    g.fillStyle = '#fff1d6';
+    wrap(HINT, h.w).forEach((ln, i) => g.fillText(ln, h.x, h.y + i * h.lh));
+    g.shadowBlur = 0;
+  }
+
+  function drawPopups(G) {
+    g.textAlign = 'center';
+    g.textBaseline = 'alphabetic';
+    for (const p of G.popups) {
+      const k = p.age / p.life;
+      g.globalAlpha = 1 - k;
+      g.font = 'bold 18px system-ui, sans-serif';
+      g.fillStyle = p.color;
+      g.fillText(p.text, p.x, p.y - k * 30);
+    }
+    g.globalAlpha = 1;
+  }
+
+  function drawLogo() {
+    const l = L.logo;
+    if (sprites.logo) {
+      const k = Math.min(l.w / sprites.logo.width, l.h / sprites.logo.height);
+      const w = sprites.logo.width * k, h = sprites.logo.height * k;
+      g.drawImage(sprites.logo, l.x + (l.w - w) / 2, l.y + (l.h - h) / 2, w, h);
+      return;
+    }
+    rr(l.x, l.y, l.w, l.h, 12);
+    g.fillStyle = 'rgba(30,16,8,0.7)';
+    g.fill();
+    g.lineWidth = 2;
+    g.strokeStyle = '#e8b46a';
+    g.stroke();
+    text('bugra', l.x + l.w / 2, l.y + l.h / 2 + 8, 'bold 24px Georgia, serif', '#ffd98a');
+  }
+
+  // ---------- кнопки и экраны ----------
+
+  // Список кнопок текущего экрана. Тот же список используется для попаданий тапа.
+  function buttons(G) {
+    const out = [];
+    const b = L.btn;
+    const at = (id, cy) => out.push({ id, x: L.W / 2 - b.w / 2, y: cy - b.h / 2, w: b.w, h: b.h });
+    switch (G.state) {
+      case 'menu':
+        at('start', b.y0);
+        at('record', b.y0 + b.step);
+        at('sound', b.y0 + 2 * b.step);
+        break;
+      case 'paused':
+        at('resume', b.y0);
+        at('restart', b.y0 + b.step);
+        at('menu', b.y0 + 2 * b.step);
+        break;
+      case 'over':
+        at('restart', b.y0 + 80);
+        at('menu', b.y0 + 80 + b.step);
+        break;
+      default: // playing: иконки в шапке
+        out.push({ id: 'sound', x: L.sound.x, y: L.sound.y, w: L.sound.w, h: L.sound.h, icon: true });
+        out.push({ id: 'pause', x: L.pause.x, y: L.pause.y, w: L.pause.w, h: L.pause.h, icon: true });
+    }
+    return out;
+  }
+
+  const TXT = {
+    start: ['Başla', 'Начать'],
+    resume: ['Dowam et', 'Продолжить'],
+    restart: ['Täzeden', 'Заново'],
+    menu: ['Menýu', 'В меню']
+  };
+
+  function labelOf(G, id) {
+    if (id === 'record') return G.showRecord ? ['Rekord: ' + G.record, 'тап — назад'] : ['Rekord', 'Рекорд'];
+    if (id === 'sound') return Sfx.isOn() ? ['Ses: açyk', 'Звук: вкл'] : ['Ses: öçük', 'Звук: выкл'];
+    return TXT[id];
+  }
+
+  function drawButtons(G) {
+    const small = L.btn.h < 60;
+    for (const b of buttons(G)) {
+      if (b.icon) continue;
+      const pair = labelOf(G, b.id);
+      const grd = g.createLinearGradient(0, b.y, 0, b.y + b.h);
+      grd.addColorStop(0, '#f7d183');
+      grd.addColorStop(1, '#c4802e');
+      rr(b.x, b.y, b.w, b.h, 14);
+      g.fillStyle = grd;
+      g.fill();
+      g.lineWidth = 3;
+      g.strokeStyle = '#4a2410';
+      g.stroke();
+      const cx = b.x + b.w / 2;
+      text(pair[0], cx, b.y + b.h * 0.45, (small ? 'bold 20px' : 'bold 22px') + ' system-ui, sans-serif', '#2a1409');
+      text(pair[1], cx, b.y + b.h * 0.45 + 16, '12px system-ui, sans-serif', '#4a2410');
+    }
+  }
+
+  function dim(a) {
+    g.fillStyle = 'rgba(12,6,3,' + a + ')';
+    g.fillRect(0, 0, L.W, L.H);
+  }
+
+  function drawOverlay(G) {
+    const cx = L.W / 2, y0 = L.btn.y0;
+    if (G.state === 'menu') {
+      dim(0.4);
+      text('TAMDYR', cx, y0 + L.titleDY, 'bold 56px Georgia, serif', '#ffd98a', true);
+      text('Пекарь чурека в тамдыре', cx, y0 + L.titleDY + 34, '16px system-ui, sans-serif', '#f6dcb0', true);
+    } else if (G.state === 'paused') {
+      dim(0.55);
+      text('Pauza', cx, y0 - 120, 'bold 44px Georgia, serif', '#ffd98a', true);
+      text('Пауза', cx, y0 - 92, '16px system-ui, sans-serif', '#f6dcb0', true);
+    } else if (G.state === 'over') {
+      dim(0.6);
+      text('Oýun gutardy', cx, y0 - 120, 'bold 40px Georgia, serif', '#ffd98a', true);
+      text('Игра окончена', cx, y0 - 92, '16px system-ui, sans-serif', '#f6dcb0', true);
+      text('Ball: ' + G.score, cx, y0 - 60, 'bold 24px system-ui, sans-serif', '#fff3d6', true);
+      text('Rekord: ' + G.record, cx, y0 - 32, '18px system-ui, sans-serif', '#f3c98a', true);
+      if (G.newRecord) text('Täze rekord! · Новый рекорд!', cx, y0 - 6, 'bold 16px system-ui, sans-serif', '#ffb36b', true);
+    }
+  }
+
+  function drawPopupsOnTop() {}
+
+  // ---------- главная отрисовка ----------
+
+  function draw(G) {
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.fillStyle = '#1c120c';
+    g.fillRect(0, 0, cv.width, cv.height);
+    g.setTransform(dpr * scale, 0, 0, dpr * scale, dpr * ox, dpr * oy);
+
+    g.save();
+    if (G.shake > 0) {
+      const s = G.shake * 12;
+      g.translate((Math.random() - 0.5) * s, (Math.random() - 0.5) * s);
+    }
+    drawBackground();
+    drawTamdyr(G);
+    drawBreads(G);
+    if (G.state !== 'menu') {
+      drawDough(G);
+      drawHUD(G);
+      drawOrders(G);
+      drawHint();
+      drawPopups(G);
+    }
+    g.restore();
+
+    drawOverlay(G);
+    drawLogo();
+    drawButtons(G);
+  }
+
+  return { setup, whenReady, draw, layout, buttons, toDesign, toClient };
+})();
