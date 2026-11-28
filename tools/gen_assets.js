@@ -12,8 +12,8 @@ const SPRITES = [
   ['bread_stage3.png', 'gen.bread(3)'],
   ['bread_stage4.png', 'gen.bread(4)'],
   ['bread_burnt.png', 'gen.bread(5)'],
-  ['dough.png', 'gen.dough()'],
-  ['logo.png', 'gen.logo()']
+  ['dough.png', 'gen.dough()']
+  // logo.png — настоящий логотип bugra, не генерируется
 ];
 
 function save(file, url) {

@@ -87,7 +87,7 @@ const Render = (() => {
       const img = new Image();
       img.onload = () => { sprites[key] = img; res(); };
       img.onerror = () => res();
-      img.src = CONFIG.assetPath + CONFIG.assets[key];
+      img.src = CONFIG.assetPath + CONFIG.assets[key] + '?v=' + CONFIG.version;
     }));
     return Promise.race([Promise.all(jobs), new Promise(res => setTimeout(res, 4000))]);
   }
@@ -246,7 +246,82 @@ const Render = (() => {
     g.closePath();
   }
 
-  // Живой огонь на дне тамдыра: отсвет, языки пламени, искры.
+  // Саксаул на поде: корявые ветки, обугленные концы тлеют. Геометрия строится один раз.
+  let saxCache = null;
+  function saxaulBranches(v) {
+    if (saxCache && saxCache.v === v) return saxCache.list;
+    const f = v.fire;
+    let seed = 1234567;
+    const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+    const list = [];
+    for (let i = 0; i < 9; i++) {
+      const ang = (i / 9) * TAU + rnd() * 0.5;
+      const r0 = 0.82 + rnd() * 0.2, r1 = 0.05 + rnd() * 0.2;
+      const x0 = f.x + Math.cos(ang) * f.rx * r0, y0 = f.y + Math.sin(ang) * f.ry * r0;
+      const a1 = ang + (rnd() - 0.5) * 0.8;
+      const x1 = f.x + Math.cos(a1) * f.rx * r1, y1 = f.y + Math.sin(a1) * f.ry * r1;
+      const n = 8, pts = [[x0, y0]];
+      for (let k = 1; k <= n; k++) {
+        const tt = k / n, j = k < n ? 1 : 0.3;
+        pts.push([x0 + (x1 - x0) * tt + (rnd() - 0.5) * f.rx * 0.22 * j, y0 + (y1 - y0) * tt + (rnd() - 0.5) * f.ry * 0.22 * j]);
+      }
+      const twigs = [];
+      for (let k = 0; k < 3; k++) {
+        const p = pts[1 + Math.floor(rnd() * (n - 3))];
+        const ta = ang + Math.PI + (rnd() - 0.5) * 2.4, tl = f.rx * (0.1 + 0.12 * rnd());
+        twigs.push([p[0], p[1], p[0] + Math.cos(ta) * tl, p[1] + Math.sin(ta) * tl * 0.85]);
+      }
+      list.push({ pts, twigs, w0: f.rx * (0.13 + 0.06 * rnd()), ph: rnd() * 10 });
+    }
+    list.sort((a, b) => a.pts[0][1] - b.pts[0][1]);
+    saxCache = { v, list };
+    return list;
+  }
+
+  function drawSaxaul(G, v) {
+    const t = G.clock;
+    g.lineCap = 'round';
+    g.lineJoin = 'round';
+    for (const br of saxaulBranches(v)) {
+      const P = br.pts, n = P.length;
+      const seg = (k, w, color, ox, oy) => {
+        g.strokeStyle = color;
+        g.lineWidth = w;
+        g.beginPath();
+        g.moveTo(P[k][0] + ox, P[k][1] + oy);
+        g.lineTo(P[k + 1][0] + ox, P[k + 1][1] + oy);
+        g.stroke();
+      };
+      for (const tw of br.twigs) {      // сучки
+        g.strokeStyle = '#2e2420';
+        g.lineWidth = br.w0 * 0.4;
+        g.beginPath(); g.moveTo(tw[0], tw[1]); g.lineTo(tw[2], tw[3]); g.stroke();
+      }
+      for (let k = 0; k < n - 1; k++) {  // тень под веткой
+        seg(k, br.w0 * (1 - 0.55 * k / (n - 1)) * 1.25, 'rgba(15,8,5,0.55)', 1.5, 2);
+      }
+      for (let k = 0; k < n - 1; k++) {  // кора; ближе к огню — уголь
+        const w = br.w0 * (1 - 0.55 * k / (n - 1));
+        const burnt = k / (n - 1);
+        const c = burnt > 0.5 ? '#16100d' : burnt > 0.3 ? '#2e2420' : '#4d4038';
+        seg(k, w, c, 0, 0);
+        if (burnt < 0.5) seg(k, w * 0.28, 'rgba(150,135,120,0.35)', -w * 0.22, -w * 0.25); // блик на серой коре
+      }
+      g.save();                          // тлеющие трещины на углях
+      g.globalCompositeOperation = 'lighter';
+      g.setLineDash([3, 4]);
+      for (let k = Math.floor(n * 0.4); k < n - 1; k++) {
+        const a = 0.5 + 0.5 * Math.sin(t * 3 + br.ph + k * 1.7);
+        g.strokeStyle = 'rgba(255,' + Math.round(80 + 70 * a) + ',20,' + (0.35 + 0.5 * a) + ')';
+        g.lineWidth = br.w0 * 0.22;
+        g.beginPath(); g.moveTo(P[k][0], P[k][1]); g.lineTo(P[k + 1][0], P[k + 1][1]); g.stroke();
+      }
+      g.setLineDash([]);
+      g.restore();
+    }
+  }
+
+  // Живой огонь на дне тамдыра: отсвет, горящий саксаул, языки пламени, искры.
   function drawFire(G, v) {
     const t = G.clock, f = v.fire;
     const flick = 0.85 + 0.15 * Math.sin(t * 9) + 0.06 * Math.sin(t * 23);
@@ -261,13 +336,16 @@ const Render = (() => {
     gr.addColorStop(1, 'rgba(255,80,20,0)');
     g.fillStyle = gr;
     g.fillRect(f.x - R, f.y - R, R * 2, R * 2);
+    g.globalCompositeOperation = 'source-over';
+    drawSaxaul(G, v);                    // ветки поверх отсвета — тёмное дерево на фоне жара
+    g.globalCompositeOperation = 'lighter';
     // языки пламени: два слоя — широкие оранжевые и узкие жёлтые сердцевины
     for (let layer = 0; layer < 2; layer++) {
       const n = layer ? 6 : 9;
       for (let i = 0; i < n; i++) {
         const u = (i / (n - 1) - 0.5) * (layer ? 1.0 : 1.5);
         const ph = i * 1.9 + layer * 4.1;
-        const bx = f.x + u * f.rx * 0.85 + Math.sin(t * 1.7 + ph) * 2;
+        const bx = f.x + u * f.rx * 0.6 + Math.sin(t * 1.7 + ph) * 2;
         const by = f.y + f.ry * 0.3 * (1 - u * u);
         const h = f.ry * (layer ? 0.75 : 1.05) * (1 + 0.35 * Math.sin(t * 5.3 + ph) + 0.2 * Math.sin(t * 12.7 + ph * 2)) * (1 - 0.3 * Math.abs(u));
         const w = f.rx * (layer ? 0.13 : 0.24) * (1 - 0.25 * Math.abs(u));
@@ -322,8 +400,10 @@ const Render = (() => {
         const s = v.slots[i];
         const dx = x - s.x, dy = y - s.y, det = s.a * s.d - s.c * s.b;
         const uu = (s.d * dx - s.c * dy) / det, vv = (-s.b * dx + s.a * dy) / det;
-        d = Math.hypot(uu, vv);
-        if (d > 1.35) continue;
+        const sd = Math.hypot(dx, dy);
+        // сплюснутые боковые лепёшки узкие: засчитываем и тап рядом с центром
+        if (Math.hypot(uu, vv) > 1.35 && sd > 34) continue;
+        d = sd;
       } else {
         const p = L.slots[i];
         d = Math.hypot(x - p[0], y - p[1]) / (L.breadR + 8);
