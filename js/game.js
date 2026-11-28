@@ -3,7 +3,7 @@
 // ===================================================================
 
 const CONFIG = {
-  version: '16',                     // при выкладке меняй здесь, в version.txt и в ?v= в index.html
+  version: '17',                     // при выкладке меняй здесь, в version.txt и в ?v= в index.html
   // --- выпечка ---
   bakeTime: 25,                      // сек от прилипания до готовности (20–30)
   stageStarts: [0, 0.25, 0.5, 1.0],  // доли bakeTime: старт стадий 1, 2, 3 и 4 (готово)
@@ -38,7 +38,6 @@ const CONFIG = {
     bread_burnt: 'bread_burnt.png'
   },
   volume: 0.5,                       // общая громкость звуков
-  musicVolume: 0.35,                 // громкость звука огня в тамдыре (0 — выключить)
 
   // --- хранилище (localStorage, с try/catch) ---
   recordKey: 'tamdyr.record',
@@ -149,10 +148,11 @@ const Game = (() => {
     }
   }
 
-  function slap() {
+  // Прилепить лепёшку. slot — конкретное место на стенке (если тапнули по тамдыру), иначе первое свободное.
+  function slap(slot) {
     const L = Render.layout();
     const count = G.breads.filter(Boolean).length;
-    const i = G.breads.indexOf(null);
+    const i = slot >= 0 && !G.breads[slot] ? slot : G.breads.indexOf(null);
     if (i < 0 || count >= CONFIG.maxBreads) {
       popup(L.dough.x, L.dough.y - 60, Lang.t('full'), '#ffd98a');
       return;
@@ -192,12 +192,16 @@ const Game = (() => {
   function playTap(x, y) {
     const L = Render.layout();
     const d = L.dough;
-    if (Math.hypot(x - d.x, y - d.y) <= d.r + 6) {
-      slap();
+    // тесто: шар, доска под ним и подпись — всё считается
+    if (Math.abs(x - d.x) <= d.r * 1.45 && y >= d.y - d.r * 1.35 && y <= d.y + d.r + 34) {
+      slap(-1);
       return;
     }
     const best = Render.slotAt(G.breads, x, y);
-    if (best >= 0) tapBread(best);
+    if (best >= 0) { tapBread(best); return; }
+    // тап по свободному месту в тамдыре — лепим туда
+    const empty = Render.emptySlotAt(G.breads, x, y);
+    if (empty >= 0) slap(empty);
   }
 
   function action(id) {
@@ -250,8 +254,6 @@ const Game = (() => {
     G.shake = Math.max(0, G.shake - dt);
     for (const p of G.popups) p.age += dt;
     G.popups = G.popups.filter(p => p.age < p.life);
-    Sfx.music(CONFIG.musicVolume > 0 && G.state !== 'paused' && !document.hidden);
-    Sfx.baking(G.state === 'playing' ? G.breads.filter(b => b && !b.burnt).length : 0);
 
     if (G.state !== 'playing') return;
     G.time += dt;

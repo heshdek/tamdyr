@@ -532,6 +532,53 @@ const Render = (() => {
     return best;
   }
 
+  // Свободное место под тапом (внутри горловины — ближайшее свободное к пальцу).
+  function emptySlotAt(breads, x, y) {
+    const v = view();
+    let best = -1, bestD = Infinity;
+    for (let i = 0; i < breads.length; i++) {
+      if (breads[i]) continue;
+      const c = slotCenter(i);
+      const d = Math.hypot(x - c[0], y - c[1]);
+      if (d < bestD) { bestD = d; best = i; }
+    }
+    if (best < 0) return -1;
+    if (v) {
+      // внутри контура горловины?
+      let inside = false;
+      const m = v.mouth;
+      for (let i = 0, j = m.length - 1; i < m.length; j = i++) {
+        if ((m[i][1] > y) !== (m[j][1] > y) && x < (m[j][0] - m[i][0]) * (y - m[i][1]) / (m[j][1] - m[i][1]) + m[i][0]) inside = !inside;
+      }
+      return inside ? best : -1;
+    }
+    return bestD <= L.breadR * 1.6 ? best : -1;
+  }
+
+  // Едва заметные отметки свободных мест на стенке — видно, куда можно прилепить.
+  function drawEmptySlots(G) {
+    const v = view();
+    g.save();
+    g.fillStyle = 'rgba(255,230,190,0.10)';
+    g.strokeStyle = 'rgba(255,230,190,0.22)';
+    for (let i = 0; i < G.breads.length; i++) {
+      if (G.breads[i]) continue;
+      g.save();
+      if (v) {
+        const s = v.slots[i];
+        g.transform(s.a, s.b, s.c, s.d, s.x, s.y);
+        g.lineWidth = 0.05;
+        g.beginPath(); g.arc(0, 0, 0.9, 0, TAU); g.fill(); g.stroke();
+      } else {
+        const p = L.slots[i];
+        g.lineWidth = 2;
+        g.beginPath(); g.arc(p[0], p[1], L.breadR * 0.9, 0, TAU); g.fill(); g.stroke();
+      }
+      g.restore();
+    }
+    g.restore();
+  }
+
   // Рамка вокруг чурека: прогресс выпечки или «готов» (пульсирует).
   function breadRing(G, b, r, lw) {
     g.lineWidth = lw;
@@ -1098,6 +1145,7 @@ const Render = (() => {
       g.translate((Math.random() - 0.5) * sh, (Math.random() - 0.5) * sh);
     }
     drawTamdyr(G);
+    if (G.state === 'playing') drawEmptySlots(G);
     drawBreads(G);
     if (G.state !== 'menu') drawDough(G);
     g.restore();
@@ -1112,5 +1160,5 @@ const Render = (() => {
     drawButtons(G);
   }
 
-  return { setup, whenReady, adapt, draw, layout, buttons, toDesign, toClient, slotAt, slotCenter };
+  return { setup, whenReady, adapt, draw, layout, buttons, toDesign, toClient, slotAt, slotCenter, emptySlotAt };
 })();
