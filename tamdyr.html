@@ -122,12 +122,17 @@ const Lang = (() => {
 </script>
   <script>
 // ---- js/audio.js ----
-// audio.js — звуки синтезируются через Web Audio API, файлы не нужны.
+// audio.js — все звуки синтезируются через Web Audio API, файлы не нужны.
+// Вместо музыки — живой тамдыр: гул пламени, треск саксаула, шипение лепёшек на горячей стенке.
+// Звуки действий мягкие: шлепок теста, «тинь» готовности, «хлоп» снятия, перезвон за заказ.
 // Внимание: здесь нельзя обращаться к CONFIG на верхнем уровне — она объявлена в game.js.
 const Sfx = (() => {
   let ctx = null;
   let master = null;
-  let noiseBuf = null;
+  let revIn = null;          // вход короткого тёплого эха для колокольчиков
+  let noiseBuf = null;       // короткий белый шум для щелчков (не зацикливается)
+  let whiteLong = null;      // длинный бесшовный белый шум (шипение)
+  let brownLong = null;      // длинный бесшовный «бурый» шум (гул пламени)
   let on = true;
 
   function load() {
@@ -136,6 +141,35 @@ const Sfx = (() => {
 
   function save() {
     try { localStorage.setItem(CONFIG.soundKey, on ? 'on' : 'off'); } catch (e) { /* хранилища нет — не страшно */ }
+  }
+
+  // Бесшовная петля: хвост плавно переходит в начало, поэтому нет щелчка и «жужжания» на стыке.
+  function loopBuffer(sec, brown) {
+    const sr = ctx.sampleRate, len = Math.floor(sr * sec), X = Math.floor(sr * 0.25);
+    const raw = new Float32Array(len + X);
+    let b = 0, peak = 0;
+    for (let i = 0; i < raw.length; i++) {
+      const w = Math.random() * 2 - 1;
+      if (brown) { b = 0.985 * b + 0.15 * w; raw[i] = b; } else raw[i] = w;
+      peak = Math.max(peak, Math.abs(raw[i]));
+    }
+    const buf = ctx.createBuffer(1, len, sr), d = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) {
+      let v = raw[i];
+      if (i < X) { const k = i / X; v = raw[i] * k + raw[len + i] * (1 - k); }
+      d[i] = v / (peak || 1);
+    }
+    return buf;
+  }
+
+  function makeIR(sec) {
+    const sr = ctx.sampleRate, len = Math.floor(sr * sec);
+    const b = ctx.createBuffer(2, len, sr);
+    for (let ch = 0; ch < 2; ch++) {
+      const d = b.getChannelData(ch);
+      for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 4);
+    }
+    return b;
   }
 
   // Создаём AudioContext только после жеста пользователя (требование браузеров, в т.ч. iOS).
@@ -148,9 +182,19 @@ const Sfx = (() => {
       master = ctx.createGain();
       master.gain.value = CONFIG.volume;
       master.connect(ctx.destination);
-      noiseBuf = ctx.createBuffer(1, Math.floor(ctx.sampleRate * 0.4), ctx.sampleRate);
+      noiseBuf = ctx.createBuffer(1, Math.floor(ctx.sampleRate * 0.5), ctx.sampleRate);
       const d = noiseBuf.getChannelData(0);
       for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+      whiteLong = loopBuffer(6, false);
+      brownLong = loopBuffer(6, true);
+      const rev = ctx.createConvolver();
+      rev.buffer = makeIR(1.2);
+      const wet = ctx.createGain();
+      wet.gain.value = 0.3;
+      rev.connect(wet);
+      wet.connect(master);
+      revIn = ctx.createGain();
+      revIn.connect(rev);
     } catch (e) {
       ctx = null;
     }
@@ -166,296 +210,234 @@ const Sfx = (() => {
     return on && ctx && ctx.state === 'running';
   }
 
-  // Короткий шум с фильтром — основа для шлепка, треска и глухих звуков.
-  function burst(t, dur, o) {
+  // ---------- кирпичики звуков ----------
+
+  // Шумовой удар: фильтрованный шум с атакой и затуханием.
+  function noiseHit(t, o) {
     const src = ctx.createBufferSource();
-    src.buffer = noiseBuf;
+    src.buffer = o.buf || noiseBuf;
     const f = ctx.createBiquadFilter();
     f.type = o.type || 'bandpass';
     f.Q.value = o.q || 1;
     f.frequency.setValueAtTime(o.f, t);
-    if (o.f2) f.frequency.exponentialRampToValueAtTime(o.f2, t + dur);
+    if (o.f2) f.frequency.exponentialRampToValueAtTime(o.f2, t + o.dur);
     const g = ctx.createGain();
     g.gain.setValueAtTime(0.0001, t);
-    g.gain.exponentialRampToValueAtTime(o.gain, t + 0.003);
-    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    g.gain.linearRampToValueAtTime(o.gain, t + (o.attack || 0.002));
+    g.gain.exponentialRampToValueAtTime(0.0001, t + o.dur);
     src.connect(f);
     f.connect(g);
-    g.connect(master);
-    src.start(t, Math.random() * 0.2, dur + 0.02);
+    g.connect(o.dest || master);
+    const maxOff = Math.max(0, src.buffer.duration - o.dur - 0.05);
+    src.start(t, Math.random() * maxOff, o.dur + 0.03);
   }
 
-  // Тон с плавным изменением частоты.
-  function tone(t, dur, f1, f2, type, gain) {
-    const o = ctx.createOscillator();
-    o.type = type;
-    o.frequency.setValueAtTime(f1, t);
-    o.frequency.exponentialRampToValueAtTime(f2, t + dur);
+  // Тон с мягкой атакой и затуханием (и необязательным скольжением высоты).
+  function tone(t, o) {
+    const osc = ctx.createOscillator();
+    osc.type = o.type || 'sine';
+    osc.frequency.setValueAtTime(o.f, t);
+    if (o.f2) osc.frequency.exponentialRampToValueAtTime(o.f2, t + o.dur);
     const g = ctx.createGain();
-    g.gain.setValueAtTime(gain, t);
-    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-    o.connect(g);
-    g.connect(master);
-    o.start(t);
-    o.stop(t + dur + 0.02);
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(o.gain, t + (o.attack || 0.005));
+    g.gain.exponentialRampToValueAtTime(0.0001, t + o.dur);
+    osc.connect(g);
+    if (o.lp) {
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.value = o.lp;
+      g.connect(lp);
+      lp.connect(master);
+      if (o.send) { const s = ctx.createGain(); s.gain.value = o.send; lp.connect(s); s.connect(revIn); }
+    } else {
+      g.connect(master);
+      if (o.send) { const s = ctx.createGain(); s.gain.value = o.send; g.connect(s); s.connect(revIn); }
+    }
+    osc.start(t);
+    osc.stop(t + o.dur + 0.05);
   }
 
-  // Шлепок теста о стенку: глухой удар + шуршание.
+  // Колокольчик: основной тон + тихие «колокольные» обертоны, долгое мягкое затухание.
+  function bell(t, f, gain, dur) {
+    tone(t, { f, gain, dur, attack: 0.004, send: 0.5 });
+    tone(t, { f: f * 2.76, gain: gain * 0.18, dur: dur * 0.35, attack: 0.003, send: 0.5 });
+    tone(t, { f: f * 5.4, gain: gain * 0.06, dur: dur * 0.18, attack: 0.002, send: 0.5 });
+  }
+
+  // Шипение теста на горячей глине.
+  function sizzle(t, dur, gain) {
+    const src = ctx.createBufferSource();
+    src.buffer = whiteLong;
+    const hp = ctx.createBiquadFilter();
+    hp.type = 'highpass'; hp.frequency.value = 3200;
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass'; lp.frequency.value = 8500;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(gain, t + 0.06);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    src.connect(hp); hp.connect(lp); lp.connect(g); g.connect(master);
+    src.start(t, Math.random() * 5, dur + 0.05);
+  }
+
+  // ---------- звуки действий ----------
+
+  // Шлепок теста о стенку: мягкий влажный «шлёп», вес теста и шипение на горячей глине.
   function slap() {
     if (!live()) return;
     const t = ctx.currentTime;
-    burst(t, 0.14, { type: 'lowpass', f: 900, f2: 180, q: 0.7, gain: 0.9 });
-    tone(t, 0.12, 180, 60, 'sine', 0.5);
+    noiseHit(t, { type: 'lowpass', f: 1300, q: 0.7, gain: 0.5, dur: 0.09 });
+    noiseHit(t + 0.004, { type: 'bandpass', f: 520, q: 0.9, gain: 0.3, dur: 0.12 });
+    tone(t, { f: 140, f2: 70, gain: 0.3, dur: 0.15, attack: 0.003 });
+    sizzle(t + 0.04, 1.1, 0.07);
   }
 
-  // Треск углей: несколько коротких щелчков подряд.
-  function crackle() {
-    if (!live()) return;
-    const t = ctx.currentTime;
-    const n = 3 + Math.floor(Math.random() * 4);
-    for (let i = 0; i < n; i++) {
-      burst(t + i * 0.03 + Math.random() * 0.04, 0.025, {
-        type: 'highpass', f: 2000 + Math.random() * 3000, q: 1, gain: 0.08 + Math.random() * 0.08
-      });
-    }
-  }
-
-  // Щелчок готовности: чурек дошёл до стадии 4.
+  // Чурек готов: светлый мягкий «тинь».
+  let lastClick = 0;
   function click() {
     if (!live()) return;
     const t = ctx.currentTime;
-    tone(t, 0.035, 1800, 1800, 'square', 0.08);
-    tone(t + 0.045, 0.03, 2600, 2600, 'square', 0.06);
+    if (t - lastClick < 0.25) return;      // несколько готовых сразу — один «тинь», а не звон
+    lastClick = t;
+    bell(t, 1046.5, 0.09, 0.6);
   }
 
-  // Переворот чурека.
+  // Сняли чурек без заказа: мягкий «хлоп» — корочка отходит от стенки.
+  function take() {
+    if (!live()) return;
+    const t = ctx.currentTime;
+    noiseHit(t, { type: 'bandpass', f: 500, f2: 1600, q: 1.1, gain: 0.16, dur: 0.12 });
+    tone(t, { f: 520, f2: 760, gain: 0.07, dur: 0.12, attack: 0.004 });
+  }
+
+  // Заказ выполнен: «хлоп» и короткий приятный перезвон (ля мажор, вверх).
+  function good() {
+    if (!live()) return;
+    take();
+    const t = ctx.currentTime + 0.05;
+    bell(t, 880.0, 0.08, 0.9);
+    bell(t + 0.09, 1108.7, 0.075, 0.9);
+    bell(t + 0.18, 1318.5, 0.07, 1.1);
+  }
+
+  // Глухой мягкий звук: сгоревший или сырой чурек убрали со стенки.
   function flip() {
     if (!live()) return;
     const t = ctx.currentTime;
-    tone(t, 0.05, 520, 380, 'triangle', 0.25);
+    noiseHit(t, { type: 'lowpass', f: 700, q: 0.7, gain: 0.22, dur: 0.08 });
+    tone(t, { f: 120, f2: 80, gain: 0.15, dur: 0.1, attack: 0.003 });
   }
 
-  // Успешный заказ.
-  function good() {
-    if (!live()) return;
-    const t = ctx.currentTime;
-    tone(t, 0.18, 660, 990, 'sine', 0.25);
-  }
-
-  // Ошибка: сырой, сгоревший, пропущенный заказ.
+  // Ошибка: дружелюбное мягкое «о-оу» вниз, без резкости.
   function fail() {
     if (!live()) return;
     const t = ctx.currentTime;
-    tone(t, 0.32, 240, 90, 'sawtooth', 0.12);
-    burst(t, 0.3, { type: 'lowpass', f: 400, q: 0.7, gain: 0.3 });
+    tone(t, { type: 'triangle', f: 392, gain: 0.1, dur: 0.22, attack: 0.02, lp: 1400 });
+    tone(t + 0.2, { type: 'triangle', f: 311, f2: 290, gain: 0.1, dur: 0.38, attack: 0.02, lp: 1400 });
   }
 
-  // ================== МУЗЫКА: светлый народный напев ==================
-  // Ре мажор, 6/8, лёгкий «пританцовывающий» шаг. Переборы как у калимбы, напев мягким свистком,
-  // тихий бас. Чередуются куплет (с напевом) и проигрыш (только переборы) — не надоедает.
-  // Без ударных и резких атак.
-  const F = {
-    G2: 98.0, A2: 110.0, C3: 130.81, D3: 146.83,
-    C4: 261.63, 'C#4': 277.18, D4: 293.66, E4: 329.63, 'F#4': 369.99, G4: 392.0, A4: 440.0, B4: 493.88,
-    C5: 523.25, 'C#5': 554.37, D5: 587.33, E5: 659.25
-  };
-  // 8 тактов: бас, аккорд для перебора, напев [нота|null, восьмые]
-  const BARS = [
-    { bass: 'D3', arp: ['D4', 'F#4', 'A4'], mel: [['A4', 2], ['F#4', 1], ['A4', 1], ['B4', 1], ['A4', 1]] },
-    { bass: 'G2', arp: ['D4', 'G4', 'B4'], mel: [['G4', 2], ['B4', 1], ['D5', 3]] },
-    { bass: 'A2', arp: ['C#4', 'E4', 'A4'], mel: [['C#5', 2], ['B4', 1], ['A4', 1], ['G4', 1], ['E4', 1]] },
-    { bass: 'D3', arp: ['D4', 'F#4', 'A4'], mel: [['F#4', 3], [null, 3]] },
-    { bass: 'D3', arp: ['D4', 'F#4', 'A4'], mel: [['D5', 2], ['C#5', 1], ['D5', 1], ['E5', 1], ['D5', 1]] },
-    { bass: 'C3', arp: ['C4', 'E4', 'G4'], mel: [['C5', 2], ['A4', 1], ['G4', 1], ['A4', 1], ['C5', 1]] },  // народный до-бекар
-    { bass: 'G2', arp: ['D4', 'G4', 'B4'], mel: [['B4', 2], ['A4', 1], ['G4', 3]] },
-    { bass: 'D3', arp: ['D4', 'F#4', 'A4'], mel: [['A4', 2], ['F#4', 1], ['E4', 1], ['D4', 2]] }
-  ];
-  const ARP = [0, 1, 2, 1, 2, 1];        // перебор внутри такта
-  const EIGHTH = 0.2;                    // ~100 ударов в минуту по четвертям с точкой — бодро, но не спешно
-  let melAt = null;                      // для каждого такта: позиция → [нота, длительность]
-  let musicGain = null, revSend = null, musicTimer = null, musicWant = false, musicPlaying = false;
-  let slot = 0, nextSlotTime = 0;
+  function crackle() { /* треск теперь в звуке огня (fire) */ }
 
-  function prepSong() {
-    melAt = BARS.map(bar => {
-      const m = {};
-      let pos = 0;
-      for (const [n, d] of bar.mel) { if (n) m[pos] = [n, d]; pos += d; }
-      return m;
-    });
-  }
+  // ---------- живой огонь вместо музыки ----------
+  let fire = null, firePlaying = false, crackleTimer = null, nextPop = 0, bakingN = -1;
 
-  function makeIR(sec) {
-    const sr = ctx.sampleRate, len = Math.floor(sr * sec);
-    const b = ctx.createBuffer(2, len, sr);
-    for (let ch = 0; ch < 2; ch++) {
-      const d = b.getChannelData(ch);
-      for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 4);
-    }
-    return b;
-  }
-
-  function ensureMusicBus() {
-    if (musicGain) return;
-    musicGain = ctx.createGain();
-    musicGain.gain.value = 0.0001;
-    musicGain.connect(master);
-    const rev = ctx.createConvolver();
-    rev.buffer = makeIR(1.5);             // короткое светлое эхо, не «зал»
-    const wet = ctx.createGain();
-    wet.gain.value = 0.35;
-    rev.connect(wet);
-    wet.connect(musicGain);
-    revSend = ctx.createGain();
-    revSend.connect(rev);
-  }
-
-  function voiceOut(node, send) {
-    const lp = ctx.createBiquadFilter();
-    lp.type = 'lowpass';
-    lp.frequency.value = 3200;            // срезаем звон — звук мягкий
-    node.connect(lp);
-    lp.connect(musicGain);
-    const sg = ctx.createGain();
-    sg.gain.value = send;
-    lp.connect(sg);
-    sg.connect(revSend);
-  }
-
-  // Калимба: чистый тон + тихий обертон, мягкая (не щёлкающая) атака и звонкое затухание.
-  function kalimba(name, t, vel) {
-    const f = F[name];
-    const env = ctx.createGain();
-    env.gain.setValueAtTime(0.0001, t);
-    env.gain.linearRampToValueAtTime(vel, t + 0.012);
-    env.gain.exponentialRampToValueAtTime(0.0001, t + 0.9);
-    const o = ctx.createOscillator();
-    o.type = 'sine';
-    o.frequency.value = f;
-    o.connect(env);
-    const o2 = ctx.createOscillator();
-    o2.type = 'sine';
-    o2.frequency.value = f * 3;
-    const e2 = ctx.createGain();
-    e2.gain.setValueAtTime(0.0001, t);
-    e2.gain.linearRampToValueAtTime(vel * 0.18, t + 0.01);
-    e2.gain.exponentialRampToValueAtTime(0.0001, t + 0.18);
-    o2.connect(e2);
-    e2.connect(env);
-    voiceOut(env, 0.3);
-    o.start(t); o.stop(t + 1);
-    o2.start(t); o2.stop(t + 0.25);
-  }
-
-  // Тихий бас: синус с мягким вступлением.
-  function bass(name, t, vel, dur) {
-    const env = ctx.createGain();
-    env.gain.setValueAtTime(0.0001, t);
-    env.gain.linearRampToValueAtTime(vel, t + 0.03);
-    env.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-    const o = ctx.createOscillator();
-    o.type = 'sine';
-    o.frequency.value = F[name];
-    o.connect(env);
-    voiceOut(env, 0.1);
-    o.start(t); o.stop(t + dur + 0.05);
-  }
-
-  // Напев: мягкий «свисток» — синус + тихая октава, лёгкое вибрато, чуть дыхания.
-  function whistle(name, t, dur, vel) {
-    const f = F[name];
-    const end = t + Math.max(0.12, dur - 0.04);
-    const env = ctx.createGain();
-    env.gain.setValueAtTime(0.0001, t);
-    env.gain.linearRampToValueAtTime(vel, t + 0.05);
-    env.gain.setValueAtTime(vel, end);
-    env.gain.setTargetAtTime(0.0001, end, 0.08);
-    const o = ctx.createOscillator();
-    o.type = 'sine';
-    o.frequency.value = f;
-    o.connect(env);
-    const o2 = ctx.createOscillator();
-    o2.type = 'sine';
-    o2.frequency.value = f * 2;
-    const g2 = ctx.createGain();
-    g2.gain.value = 0.1;
-    o2.connect(g2); g2.connect(env);
-    const vib = ctx.createOscillator();
-    vib.frequency.value = 5.5;
-    const vg = ctx.createGain();
-    vg.gain.setValueAtTime(0, t);
-    vg.gain.linearRampToValueAtTime(f * 0.004, t + 0.25);
-    vib.connect(vg); vg.connect(o.frequency); vg.connect(o2.frequency);
-    const br = ctx.createBufferSource();
-    br.buffer = noiseBuf;
-    br.loop = true;
-    const bf = ctx.createBiquadFilter();
-    bf.type = 'bandpass'; bf.frequency.value = f * 2; bf.Q.value = 2;
-    const bg = ctx.createGain();
-    bg.gain.value = 0.03;
-    br.connect(bf); bf.connect(bg); bg.connect(env);
-    voiceOut(env, 0.4);
-    const stopAt = end + 0.6;
-    [o, o2, vib, br].forEach(n => { n.start(t); n.stop(stopAt); });
-  }
-
-  function scheduleMusic() {
-    while (nextSlotTime < ctx.currentTime + 0.5) {
-      const t = nextSlotTime;
-      const barI = Math.floor(slot / 6) % BARS.length, pos = slot % 6;
-      const verse = Math.floor(slot / 48) % 2 === 0;   // 8 тактов куплет, 8 тактов проигрыш
-      const bar = BARS[barI];
-      kalimba(bar.arp[ARP[pos]], t, pos === 0 ? 0.1 : 0.065);
-      if (pos === 0) bass(bar.bass, t, 0.16, 1.0);
-      if (pos === 3) bass(bar.bass, t, 0.08, 0.5);
-      const m = melAt[barI][pos];
-      if (m) {
-        if (verse) whistle(m[0], t, m[1] * EIGHTH, 0.09);
-        else if (pos === 0) kalimba(m[0], t, 0.08);    // в проигрыше напев только намёком
-      }
-      slot = (slot + 1) % (BARS.length * 6 * 2);
-      nextSlotTime += EIGHTH;
+  function pop(t) {
+    const big = Math.random() < 0.07;
+    if (big) {                         // треснуло полено саксаула
+      noiseHit(t, { type: 'bandpass', f: 700 + Math.random() * 900, q: 1.3, gain: 0.2, dur: 0.035, dest: fire.out });
+      noiseHit(t + 0.015 + Math.random() * 0.02, { type: 'bandpass', f: 2500 + Math.random() * 2500, q: 1.5, gain: 0.08, dur: 0.012, dest: fire.out });
+    } else {                           // мелкие искорки
+      noiseHit(t, { type: 'bandpass', f: 1800 + Math.random() * 4500, q: 1.2, gain: 0.025 + Math.random() * 0.06, dur: 0.006 + Math.random() * 0.012, dest: fire.out });
     }
   }
 
-  function musicStart() {
-    ensureMusicBus();
-    if (!melAt) prepSong();
-    const t = ctx.currentTime;
-    musicGain.gain.cancelScheduledValues(t);
-    musicGain.gain.setValueAtTime(Math.max(0.0001, musicGain.gain.value), t);
-    musicGain.gain.linearRampToValueAtTime(CONFIG.musicVolume, t + 1.5);
-    slot = 0;
-    nextSlotTime = t + 0.15;
-    scheduleMusic();
-    musicTimer = setInterval(scheduleMusic, 100);
-    musicPlaying = true;
+  function scheduleCrackles() {
+    const now = ctx.currentTime;
+    while (nextPop < now + 0.3) {
+      pop(nextPop);
+      nextPop += 0.035 + Math.random() * Math.random() * 0.55;   // неровно, пачками — как настоящий костёр
+    }
   }
 
-  function musicStop() {
-    if (!musicPlaying) return;
-    clearInterval(musicTimer);
-    musicTimer = null;
-    musicPlaying = false;
+  function fireStart() {
     const t = ctx.currentTime;
-    musicGain.gain.cancelScheduledValues(t);
-    musicGain.gain.setValueAtTime(Math.max(0.0001, musicGain.gain.value), t);
-    musicGain.gain.linearRampToValueAtTime(0.0001, t + 0.6);
+    const out = ctx.createGain();
+    out.gain.setValueAtTime(0.0001, t);
+    out.gain.linearRampToValueAtTime(CONFIG.musicVolume, t + 2);
+    out.connect(master);
+    const nodes = [];
+    const loop = (buf, off) => { const s = ctx.createBufferSource(); s.buffer = buf; s.loop = true; s.start(t, off); nodes.push(s); return s; };
+    const lfo = (hz, depth, target) => { const o = ctx.createOscillator(); o.frequency.value = hz; const g = ctx.createGain(); g.gain.value = depth; o.connect(g); g.connect(target); o.start(t); nodes.push(o); };
+
+    // гул пламени: низкий бурый шум, медленно «дышит»
+    const roar = loop(brownLong, Math.random() * 5);
+    const rl = ctx.createBiquadFilter(); rl.type = 'lowpass'; rl.frequency.value = 380;
+    const rg = ctx.createGain(); rg.gain.value = 0.5;
+    roar.connect(rl); rl.connect(rg); rg.connect(out);
+    lfo(0.21, 0.16, rg.gain);
+    lfo(0.57, 0.07, rg.gain);
+
+    // языки пламени: мягкий «шорох», полоса медленно гуляет
+    const fl = loop(whiteLong, Math.random() * 5);
+    const bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 650; bp.Q.value = 0.6;
+    const fg = ctx.createGain(); fg.gain.value = 0.045;
+    fl.connect(bp); bp.connect(fg); fg.connect(out);
+    lfo(0.13, 220, bp.frequency);
+    lfo(0.37, 0.015, fg.gain);
+
+    // шипение лепёшек на стенках (громкость зависит от числа лепёшек)
+    const sz = loop(whiteLong, Math.random() * 5);
+    const hp = ctx.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 3800;
+    const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 8000;
+    const szg = ctx.createGain(); szg.gain.value = 0.0001;
+    sz.connect(hp); hp.connect(lp); lp.connect(szg); szg.connect(out);
+    lfo(0.9, 0.004, szg.gain);
+
+    fire = { out, nodes, szg };
+    bakingN = -1;
+    nextPop = t + 0.3;
+    scheduleCrackles();
+    crackleTimer = setInterval(scheduleCrackles, 100);
+    firePlaying = true;
   }
 
-  // Вызывается каждый кадр: want — должна ли играть музыка сейчас.
+  function fireStop() {
+    if (!firePlaying) return;
+    clearInterval(crackleTimer);
+    crackleTimer = null;
+    firePlaying = false;
+    const old = fire;
+    fire = null;
+    const t = ctx.currentTime;
+    old.out.gain.cancelScheduledValues(t);
+    old.out.gain.setValueAtTime(Math.max(0.0001, old.out.gain.value), t);
+    old.out.gain.linearRampToValueAtTime(0.0001, t + 0.6);
+    setTimeout(() => {
+      old.nodes.forEach(n => { try { n.stop(); } catch (e) { /* уже остановлен */ } });
+      old.out.disconnect();
+    }, 700);
+  }
+
+  // Каждый кадр из игры: должен ли сейчас звучать огонь.
   function music(want) {
-    musicWant = want;
-    const can = musicWant && on && ctx && ctx.state === 'running';
-    if (can && !musicPlaying) musicStart();
-    else if (!can && musicPlaying) musicStop();
+    const can = want && on && ctx && ctx.state === 'running';
+    if (can && !firePlaying) fireStart();
+    else if (!can && firePlaying) fireStop();
+  }
+
+  // Сколько лепёшек печётся — от этого громкость шипения.
+  function baking(n) {
+    if (!fire || n === bakingN) return;
+    bakingN = n;
+    fire.szg.gain.setTargetAtTime(Math.max(0.0001, Math.min(n, 6) * 0.018), ctx.currentTime, 0.6);
   }
 
   function toggle() {
     on = !on;
     save();
     if (on) unlock();
-    else if (musicPlaying) musicStop();
+    else fireStop();
     return on;
   }
 
@@ -463,7 +445,10 @@ const Sfx = (() => {
     return on;
   }
 
-  return { load, unlock, toggle, isOn, slap, crackle, click, flip, good, fail, music, musicPlaying: () => musicPlaying };
+  return {
+    load, unlock, toggle, isOn, slap, crackle, click, take, flip, good, fail, music, baking,
+    musicPlaying: () => firePlaying
+  };
 })();
 
 </script>
@@ -1601,7 +1586,7 @@ const Render = (() => {
 // ===================================================================
 
 const CONFIG = {
-  version: '14',                     // при выкладке меняй здесь, в version.txt и в ?v= в index.html
+  version: '15',                     // при выкладке меняй здесь, в version.txt и в ?v= в index.html
   // --- выпечка ---
   bakeTime: 25,                      // сек от прилипания до готовности (20–30)
   stageStarts: [0, 0.25, 0.5, 1.0],  // доли bakeTime: старт стадий 1, 2, 3 и 4 (готово)
@@ -1636,7 +1621,7 @@ const CONFIG = {
     bread_burnt: 'bread_burnt.png'
   },
   volume: 0.6,
-  musicVolume: 0.65,                 // громкость фоновой музыки (0 — выключить)
+  musicVolume: 0.6,                  // громкость звука огня в тамдыре (0 — выключить)
 
   // --- хранилище (localStorage, с try/catch) ---
   recordKey: 'tamdyr.record',
@@ -1740,10 +1725,11 @@ const Game = (() => {
       G.streak++;
       const bonus = Math.min(G.streak - 1, CONFIG.streakCap) * CONFIG.streakStep;
       addScore(CONFIG.pointsPerBread + bonus, x, y);
+      Sfx.good();                // заказ выполнен — перезвон
     } else {
       addScore(CONFIG.freePoints, x, y);
+      Sfx.take();                // просто сняли — мягкий «хлоп»
     }
-    Sfx.good();
   }
 
   function slap() {
@@ -1848,6 +1834,7 @@ const Game = (() => {
     for (const p of G.popups) p.age += dt;
     G.popups = G.popups.filter(p => p.age < p.life);
     Sfx.music(CONFIG.musicVolume > 0 && G.state !== 'paused' && !document.hidden);
+    Sfx.baking(G.state === 'playing' ? G.breads.filter(b => b && !b.burnt).length : 0);
 
     if (G.state !== 'playing') return;
     G.time += dt;
@@ -1893,11 +1880,6 @@ const Game = (() => {
     }
 
     // треск углей
-    G.nextCrackle -= dt;
-    if (G.nextCrackle <= 0) {
-      Sfx.crackle();
-      G.nextCrackle = rand(0.8, 2.2);
-    }
   }
 
   // Автообновление: на сайте (http/https) сверяем версию с version.txt в обход кэша.

@@ -3,7 +3,7 @@
 // ===================================================================
 
 const CONFIG = {
-  version: '14',                     // при выкладке меняй здесь, в version.txt и в ?v= в index.html
+  version: '15',                     // при выкладке меняй здесь, в version.txt и в ?v= в index.html
   // --- выпечка ---
   bakeTime: 25,                      // сек от прилипания до готовности (20–30)
   stageStarts: [0, 0.25, 0.5, 1.0],  // доли bakeTime: старт стадий 1, 2, 3 и 4 (готово)
@@ -38,7 +38,7 @@ const CONFIG = {
     bread_burnt: 'bread_burnt.png'
   },
   volume: 0.6,
-  musicVolume: 0.65,                 // громкость фоновой музыки (0 — выключить)
+  musicVolume: 0.6,                  // громкость звука огня в тамдыре (0 — выключить)
 
   // --- хранилище (localStorage, с try/catch) ---
   recordKey: 'tamdyr.record',
@@ -142,10 +142,11 @@ const Game = (() => {
       G.streak++;
       const bonus = Math.min(G.streak - 1, CONFIG.streakCap) * CONFIG.streakStep;
       addScore(CONFIG.pointsPerBread + bonus, x, y);
+      Sfx.good();                // заказ выполнен — перезвон
     } else {
       addScore(CONFIG.freePoints, x, y);
+      Sfx.take();                // просто сняли — мягкий «хлоп»
     }
-    Sfx.good();
   }
 
   function slap() {
@@ -250,6 +251,7 @@ const Game = (() => {
     for (const p of G.popups) p.age += dt;
     G.popups = G.popups.filter(p => p.age < p.life);
     Sfx.music(CONFIG.musicVolume > 0 && G.state !== 'paused' && !document.hidden);
+    Sfx.baking(G.state === 'playing' ? G.breads.filter(b => b && !b.burnt).length : 0);
 
     if (G.state !== 'playing') return;
     G.time += dt;
@@ -295,11 +297,6 @@ const Game = (() => {
     }
 
     // треск углей
-    G.nextCrackle -= dt;
-    if (G.nextCrackle <= 0) {
-      Sfx.crackle();
-      G.nextCrackle = rand(0.8, 2.2);
-    }
   }
 
   // Автообновление: на сайте (http/https) сверяем версию с version.txt в обход кэша.
