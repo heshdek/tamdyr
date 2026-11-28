@@ -1096,15 +1096,13 @@ const Render = (() => {
     }
     drawTamdyr(G);
     drawBreads(G);
-    if (G.state !== 'menu') {
-      drawDough(G);
-      drawPopups(G);
-    }
+    if (G.state !== 'menu') drawDough(G);
     g.restore();
 
     if (G.state !== 'menu') {
       drawHUD(G);
       drawOrders(G);
+      drawPopups(G);      // поверх карточек заказов, чтобы надписи не прятались
     }
     drawOverlay(G);
     if (G.state !== 'playing') drawLogo();

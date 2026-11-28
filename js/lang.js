@@ -7,7 +7,7 @@ const Lang = (() => {
       start: 'Başla',
       record: 'Rekord',
       recordValue: n => 'Rekord: ' + n,
-      back: 'basyň — yza',
+      back: 'yza gaýtmak üçin basyň',
       soundOn: 'Ses: açyk',
       soundOff: 'Ses: öçük',
       lang: 'Dil: Türkmençe',
@@ -22,11 +22,11 @@ const Lang = (() => {
       newRecord: 'Täze rekord!',
       order: 'Sargyt',
       dough: 'Hamyr',
-      hint: 'Hamyra basyň — tamdyra ýapyň. Sary çarçuwa — çörek taýýar, almak üçin basyň.',
+      hint: 'Hamyra basyň — tamdyryň diwaryna ýelmäň. Sary çarçuwa — çörek taýýar, almak üçin basyň.',
       notReady: s => 'Entek bişmedi · ýene ' + s + ' s',
       raw: 'Çig çörek',
       burnt: 'Ýandy!',
-      orderLost: 'Sargyt gijä galdy!',
+      orderLost: 'Sargyt ýitdi!',
       full: 'Tamdyr doly'
     },
     ru: {
